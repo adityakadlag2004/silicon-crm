@@ -6,7 +6,6 @@ service helpers so activity logging and notifications stay identical.
 """
 import json
 from datetime import datetime, timedelta
-from uuid import uuid4
 
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
@@ -26,23 +25,21 @@ from ..models import (
     TaskActivity,
     TaskCategory,
     TaskChecklistItem,
-    TaskComment,
     TaskSubscriber,
     TaskTemplate,
 )
 from ..services.tasks import (
+    add_comment,
+    create_task,
     acknowledge,
     add_subscriber,
     apply_edit,
     assignee_label,
-    build_recurrence,
     collapse_groups,
     delete_task,
     group_ack_roster,
     group_siblings,
     log_activity,
-    notify_mentions,
-    notify_task,
     remove_subscriber,
     set_category,
     set_description,
@@ -512,45 +509,15 @@ def app_task_create(request):
 
     # Accept a list of assignees ("assignees") or a single "assigned_to".
     raw_ids = body.get("assignees") or ([body.get("assigned_to")] if body.get("assigned_to") else [])
-    emp_ids = [int(x) for x in raw_ids if str(x).isdigit()]
-    by_id = {e.pk: e for e in Employee.objects.filter(pk__in=emp_ids, active=True)}
-    assignees = [by_id[i] for i in emp_ids if i in by_id] or [None]
-
-    description = (body.get("description") or "").strip()
-    due_date = parse_date_param(body.get("due_date"))
-    due_time = _parse_time(body.get("due_time"))
-    checklist = [c for c in (body.get("checklist") or []) if (c or "").strip()]
-    subs = list(User.objects.filter(
-        pk__in=[int(u) for u in (body.get("subscribers") or []) if str(u).isdigit()],
-    ).values_list("pk", flat=True))
-    freq = (body.get("repeat_rule") or "").strip()
     client_id = str(body.get("client_id") or "")
-    client = Client.objects.filter(pk=client_id).first() if client_id.isdigit() else None
-
-    # Several assignees → sibling rows sharing a group id (see views.tasks).
-    group = uuid4().hex if len(assignees) > 1 else ""
-
-    created = []
-    for assignee in assignees:
-        task = Task.objects.create(
-            title=title[:255], description=description, category=category,
-            priority=priority, created_by=request.user, assigned_to=assignee,
-            due_date=due_date, due_time=due_time, client=client,
-            assign_group=group, silent=bool(body.get("silent")),
-        )
-        for i, ct in enumerate(checklist):
-            TaskChecklistItem.objects.create(task=task, title=ct.strip()[:255], order=i)
-        for uid in subs:
-            TaskSubscriber.objects.get_or_create(task=task, user_id=uid)
-        log_activity(task, request.user, TaskActivity.CREATED, f"Created “{task.title}”.")
-        if assignee:
-            log_activity(task, request.user, TaskActivity.ASSIGNED, f"Assigned to {assignee.user.username}.")
-        created.append(task)
-    if freq:   # one series for the whole group — it links every sibling
-        build_recurrence(created[0], freq, request.user)
-    for task in created:
-        notify_task(task, request.user, "New task assigned",
-                    f"{request.user.username} assigned you “{task.title}”.", event="assigned")
+    created = create_task(
+        request.user, title=title, assignee_ids=raw_ids, priority=priority, category=category,
+        description=body.get("description") or "",
+        due_date=parse_date_param(body.get("due_date")), due_time=_parse_time(body.get("due_time")),
+        client=Client.objects.filter(pk=client_id).first() if client_id.isdigit() else None,
+        checklist=body.get("checklist") or [], subscriber_ids=body.get("subscribers") or [],
+        silent=bool(body.get("silent")), repeat_rule=(body.get("repeat_rule") or "").strip(),
+    )
 
     return JsonResponse({"ok": True, "id": created[0].pk, "ids": [t.pk for t in created]})
 
@@ -580,16 +547,9 @@ def app_task_action(request, pk):
     elif action == "priority":
         set_priority(task, request.user, body.get("priority"))
     elif action == "comment":
-        text = (body.get("body") or "").strip()
-        if text:
-            TaskComment.objects.create(task=task, author=request.user, body=text)
-            log_activity(task, request.user, TaskActivity.COMMENT_ADDED, text[:200])
-            # @mentioned users get a personal ring (and join the loop);
-            # everyone else watching gets the generic comment ring.
-            mentioned = notify_mentions(task, request.user, text)
-            notify_task(task, request.user, "New comment on a task",
-                        f"{request.user.username} commented on “{task.title}”.",
-                        event="comment_added", exclude_users=mentioned, group=True)
+        # @mentioned users get a personal ring (and join the loop); everyone
+        # else watching gets the generic comment ring — services.tasks.add_comment.
+        add_comment(task, request.user, body.get("body"))
     elif action == "checklist_toggle":
         item_id = str(body.get("item_id") or "")
         item = TaskChecklistItem.objects.filter(pk=item_id, task=task).first() if item_id.isdigit() else None

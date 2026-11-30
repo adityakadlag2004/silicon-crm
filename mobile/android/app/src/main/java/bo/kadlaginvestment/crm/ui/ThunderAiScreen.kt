@@ -7,6 +7,7 @@ import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,16 +29,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,12 +79,30 @@ import org.json.JSONObject
  * as the web chat does (clients/views/thunder.py).
  */
 object ThunderChat {
-    val turns = mutableStateListOf<Pair<String, String>>()   // role ("user"/"assistant") to text
+    val turns = mutableStateListOf<Turn>()
     var busy by mutableStateOf(false)
 }
 
+/** A change the bot drafted. Nothing is saved until Confirm (services/assistant.py). */
+data class Draft(
+    val token: String, val title: String, val lines: List<String>,
+    val state: String = "pending",          // pending → saving → done | cancelled
+    val result: String = "", val url: String = "", val error: String = "",
+)
+
+data class Turn(val role: String, val text: String, val drafts: List<Draft> = emptyList()) {
+    /** What the bot is told happened to its drafts — the web chat sends the same words. */
+    fun forServer(): String = text + drafts.joinToString("") { d ->
+        "\n[${d.title}: " + when (d.state) {
+            "done" -> "confirmed — ${d.result}"
+            "cancelled" -> "cancelled by the user"
+            else -> "not confirmed yet"
+        } + "]"
+    }
+}
+
 private val EXAMPLES = listOf(
-    "Drive link for ", "Task updates on ", "Health renewals due this month",
+    "Drive link for ", "Task updates on ", "Create a task for ", "Health renewals due this month",
     "Who sold the most life insurance this FY?", "Overdue tasks of my team",
 )
 
@@ -119,21 +143,28 @@ fun ThunderAiScreen(
     fun send(raw: String) {
         val question = raw.trim()
         if (question.isEmpty() || ThunderChat.busy) return
-        turns.add("user" to question)
+        turns.add(Turn("user", question))
         input = ""
         ThunderChat.busy = true
         scope.launch {
             var answered = false
             try {
                 val history = JSONArray()
-                turns.forEach { (role, text) -> history.put(JSONObject().put("role", role).put("text", text)) }
+                turns.forEach { t -> history.put(JSONObject().put("role", t.role).put("text", t.forServer())) }
                 when (val r = ApiClient.post(
                     "/clients/api/app/thunder/ask/",
                     JSONObject().put("messages", history),
                     readTimeoutMs = 60000,
                 )) {
                     is ApiClient.Result.Ok -> {
-                        turns.add("assistant" to r.json.optString("reply"))
+                        val cards = r.json.optJSONArray("actions") ?: JSONArray()
+                        val drafts = (0 until cards.length()).map { i ->
+                            val c = cards.getJSONObject(i)
+                            val lines = c.optJSONArray("lines") ?: JSONArray()
+                            Draft(c.optString("token"), c.optString("title"),
+                                  (0 until lines.length()).map { lines.optString(it) })
+                        }
+                        turns.add(Turn("assistant", r.json.optString("reply"), drafts))
                         answered = true
                     }
                     is ApiClient.Result.Error -> AppMessage.show(r.message)
@@ -147,6 +178,27 @@ fun ThunderAiScreen(
                     if (input.isBlank()) input = question
                 }
                 ThunderChat.busy = false
+            }
+        }
+    }
+
+    fun updateDraft(turn: Int, idx: Int, change: (Draft) -> Draft) {
+        val t = turns.getOrNull(turn) ?: return
+        turns[turn] = t.copy(drafts = t.drafts.mapIndexed { k, d -> if (k == idx) change(d) else d })
+    }
+
+    fun confirm(turn: Int, idx: Int) {
+        val d = turns.getOrNull(turn)?.drafts?.getOrNull(idx) ?: return
+        if (d.state != "pending") return
+        updateDraft(turn, idx) { it.copy(state = "saving", error = "") }
+        scope.launch {
+            // Never queued offline: a replayed Confirm is refused server-side anyway.
+            when (val r = ApiClient.post("/clients/api/app/thunder/act/", JSONObject().put("token", d.token))) {
+                is ApiClient.Result.Ok -> updateDraft(turn, idx) {
+                    it.copy(state = "done", result = r.json.optString("message"), url = r.json.optString("url"))
+                }
+                is ApiClient.Result.Error -> updateDraft(turn, idx) { it.copy(state = "pending", error = r.message) }
+                ApiClient.Result.NotLoggedIn -> onSessionExpired()
             }
         }
     }
@@ -225,7 +277,16 @@ fun ThunderAiScreen(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(rdp(12)),
                 verticalArrangement = Arrangement.spacedBy(rdp(8)),
             ) {
-                itemsIndexed(turns) { _, (role, text) -> Bubble(role, text, openLink) }
+                itemsIndexed(turns) { i, t ->
+                    Column(verticalArrangement = Arrangement.spacedBy(rdp(8))) {
+                        Bubble(t.role, t.text, openLink)
+                        t.drafts.forEachIndexed { j, d ->
+                            DraftCard(d, onConfirm = { confirm(i, j) },
+                                      onCancel = { updateDraft(i, j) { it.copy(state = "cancelled") } },
+                                      onOpen = openLink)
+                        }
+                    }
+                }
                 if (ThunderChat.busy) item { Thinking() }
             }
         }
@@ -238,7 +299,7 @@ fun ThunderAiScreen(
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
-                placeholder = { Text("Ask about any client, policy, task…", fontSize = rsp(14)) },
+                placeholder = { Text("Ask, or tell it to create a task…", fontSize = rsp(14)) },
                 maxLines = 4,
                 shape = RoundedCornerShape(rdp(24)),
                 modifier = Modifier.weight(1f),
@@ -272,6 +333,44 @@ private fun Bubble(role: String, text: String, onLink: (String) -> Unit) {
                 fontSize = rsp(14),
                 modifier = Modifier.padding(horizontal = rdp(12), vertical = rdp(8)),
             )
+        }
+    }
+}
+
+@Composable
+private fun DraftCard(d: Draft, onConfirm: () -> Unit, onCancel: () -> Unit, onOpen: (String) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(rdp(14)),
+        border = BorderStroke(1.dp, scheme.primary),
+        modifier = Modifier.fillMaxWidth(0.92f),
+    ) {
+        Column(Modifier.padding(rdp(12)), verticalArrangement = Arrangement.spacedBy(rdp(2))) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.EditNote, null, tint = scheme.primary, modifier = Modifier.size(rdp(18)))
+                Text(d.title, fontSize = rsp(14), fontWeight = FontWeight.Bold, color = scheme.primary,
+                     modifier = Modifier.padding(start = rdp(6)))
+            }
+            d.lines.forEach { Text(it, fontSize = rsp(13)) }
+            when (d.state) {
+                "done" -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = rdp(6))) {
+                    Icon(Icons.Filled.CheckCircle, null, tint = Color(0xFF15803D), modifier = Modifier.size(rdp(18)))
+                    Text(d.result, fontSize = rsp(13), fontWeight = FontWeight.SemiBold, color = Color(0xFF15803D),
+                         modifier = Modifier.padding(start = rdp(6)).weight(1f))
+                    if (d.url.isNotEmpty()) TextButton(onClick = { onOpen(d.url) }) { Text("Open") }
+                }
+                "cancelled" -> Text("Cancelled — nothing was saved", fontSize = rsp(13),
+                                    color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = rdp(6)))
+                else -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(rdp(8)), modifier = Modifier.padding(top = rdp(6))) {
+                        Button(onClick = onConfirm, enabled = d.state == "pending") {
+                            Text(if (d.state == "saving") "Saving…" else "Confirm")
+                        }
+                        OutlinedButton(onClick = onCancel, enabled = d.state == "pending") { Text("Cancel") }
+                    }
+                    if (d.error.isNotEmpty()) Text(d.error, fontSize = rsp(12), color = scheme.error)
+                }
+            }
         }
     }
 }

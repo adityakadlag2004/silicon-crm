@@ -240,7 +240,7 @@
 
     {% if request.user.is_authenticated %}
     {# Thunder search — Ctrl K / "/" anywhere. Admins also get the Thunder AI chat below. #}
-    <div class="kn-thunder" id="thunder" hidden data-search-url="{% url 'clients:thunder_search' %}"{% if nav.is_admin %} data-ask-url="{% url 'clients:thunder_ask' %}" data-csrf="{{ csrf_token }}"{% endif %}>
+    <div class="kn-thunder" id="thunder" hidden data-search-url="{% url 'clients:thunder_search' %}"{% if nav.is_admin %} data-ask-url="{% url 'clients:thunder_ask' %}" data-act-url="{% url 'clients:thunder_act' %}" data-csrf="{{ csrf_token }}"{% endif %}>
       <div class="kn-thunder-box" role="dialog" aria-modal="true" aria-label="Thunder search">
         <div class="kn-thunder-field">
           <i class="bi bi-lightning-charge-fill"></i>
@@ -263,7 +263,7 @@
       </div>
       <div class="kn-ai-log" id="thunderAiLog" aria-live="polite"></div>
       <form class="kn-ai-form" id="thunderAiForm">
-        <textarea id="thunderAiInput" rows="1" placeholder="Ask about any client, policy, task…" aria-label="Ask Thunder AI"></textarea>
+        <textarea id="thunderAiInput" rows="1" placeholder="Ask, or tell it to create a task…" aria-label="Ask Thunder AI"></textarea>
         <button type="button" class="kn-ai-mic" id="thunderAiMic" hidden aria-pressed="false" aria-label="Speak your question" title="Speak"><i class="bi bi-mic-fill"></i></button>
         <button type="submit" class="kn-ai-send" aria-label="Send" title="Send"><i class="bi bi-arrow-up"></i></button>
       </form>

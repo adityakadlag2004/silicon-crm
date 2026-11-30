@@ -7,6 +7,7 @@
   const list = document.getElementById('thunderResults');
   const searchUrl = root.dataset.searchUrl;
   const askUrl = root.dataset.askUrl || '';
+  const actUrl = root.dataset.actUrl || '';
   const csrf = root.dataset.csrf;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const store = (k, v) => { try { v === undefined ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -150,7 +151,47 @@
     logEl.scrollTop = logEl.scrollHeight;
     return d;
   }
-  const EXAMPLES = ['Drive link for a client', 'Task updates on a client', 'Health renewals due this month',
+  // A change the bot drafted: nothing is saved until Confirm (services/assistant.py).
+  function card(entry, a) {
+    const d = document.createElement('div');
+    d.className = 'kn-ai-card';
+    const foot = () => a.state === 'done'
+      ? `<span class="kn-ai-card-ok"><i class="bi bi-check-circle-fill"></i> ${esc(a.result.message)}</span>`
+        + (a.result.url ? ` <a href="${esc(a.result.url)}">Open</a>` : '')
+      : a.state === 'cancelled' ? '<span class="kn-ai-card-off">Cancelled — nothing was saved</span>'
+      : `<button type="button" class="kn-ai-confirm">Confirm</button><button type="button" class="kn-ai-cancel">Cancel</button>`
+        + (a.error ? `<span class="kn-ai-card-err">${esc(a.error)}</span>` : '');
+    const draw = () => {
+      d.innerHTML = `<div class="kn-ai-card-title"><i class="bi bi-pencil-square"></i> ${esc(a.title)}</div>
+        <ul>${a.lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul><div class="kn-ai-card-foot">${foot()}</div>`;
+    };
+    d.addEventListener('click', async e => {
+      if (e.target.closest('.kn-ai-cancel')) { a.state = 'cancelled'; store(HIST, history); draw(); return; }
+      const btn = e.target.closest('.kn-ai-confirm');
+      if (!btn) return;
+      btn.disabled = true; btn.textContent = 'Saving…';
+      try {
+        const res = await fetch(actUrl, {
+          method: 'POST', credentials: 'same-origin',
+          headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf},
+          body: JSON.stringify({token: a.token}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Could not save — try again.');
+        a.state = 'done'; a.result = {message: data.message, url: data.url}; delete a.error;
+      } catch (err) {
+        a.error = err.message;
+      }
+      store(HIST, history); draw();
+    });
+    draw();
+    logEl.appendChild(d);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  // What the bot is told happened to its drafts, so "did you create it?" has an answer.
+  const outcome = t => (t.actions || []).map(a => `\n[${a.title}: ${
+    a.state === 'done' ? 'confirmed — ' + a.result.message : a.state === 'cancelled' ? 'cancelled by the user' : 'not confirmed yet'}]`).join('');
+  const EXAMPLES = ['Drive link for a client', 'Task updates on a client', 'Create a task for a client', 'Health renewals due this month',
                     'Who sold the most life insurance this FY?', 'Overdue tasks of my team'];
   function paint() {
     logEl.innerHTML = '';
@@ -170,7 +211,7 @@
       });
       logEl.appendChild(w);
     }
-    history.forEach(t => bubble(t.role, t.text));
+    history.forEach(t => { bubble(t.role, t.text); (t.actions || []).forEach(a => card(t, a)); });
   }
   function openAi() { ai.hidden = false; document.body.classList.add('kn-ai-on'); store(OPEN, 1); paint(); box.focus(); }
   function closeAi() { ai.hidden = true; document.body.classList.remove('kn-ai-on'); store(OPEN); stopMic(); }
@@ -189,14 +230,17 @@
       const res = await fetch(askUrl, {
         method: 'POST', credentials: 'same-origin',
         headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf},
-        body: JSON.stringify({messages: history}),
+        body: JSON.stringify({messages: history.map(t => ({role: t.role, text: t.text + outcome(t)}))}),
       });
       const data = await res.json().catch(() => ({}));
       wait.remove();
       if (!res.ok || !data.ok) throw new Error(data.error || 'Thunder AI is unavailable right now — try again.');
-      history.push({role: 'assistant', text: data.reply});
+      const entry = {role: 'assistant', text: data.reply,
+                     actions: (data.actions || []).map(a => ({...a, state: 'pending'}))};
+      history.push(entry);
       store(HIST, history);
       bubble('assistant', data.reply);
+      entry.actions.forEach(a => card(entry, a));
     } catch (e) {
       wait.remove();
       history.pop();  // the question was not answered; hand it back

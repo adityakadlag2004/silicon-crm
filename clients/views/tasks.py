@@ -10,13 +10,11 @@ categories). Every mutation logs a TaskActivity and notifies watchers via
 ``services.tasks`` (which reuses the CRM Notification→FCM pipeline).
 """
 from datetime import datetime, timedelta
-from uuid import uuid4
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.db.models import Case, Count, IntegerField, Q, Value, When
 from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -35,22 +33,21 @@ from ..models import (
     TaskAttachment,
     TaskCategory,
     TaskChecklistItem,
-    TaskComment,
     TaskReminderSetting,
     TaskSubscriber,
 )
 from ..services.tasks import (
+    add_comment,
+    create_task,
     acknowledge,
     add_subscriber,
     apply_edit,
     assignee_label,
-    build_recurrence,
     collapse_groups,
     delete_task,
     group_ack_roster,
     group_siblings,
     log_activity,
-    notify_mentions,
     notify_task,
     remove_subscriber,
     restore_task,
@@ -560,45 +557,18 @@ def task_create(request):
     if cat_id and cat_id.isdigit():
         category = TaskCategory.objects.filter(pk=int(cat_id), is_active=True).first()
 
-    # Multiple assignees → one task per person (each gets its own notification).
-    emp_ids = [int(x) for x in request.POST.getlist("assigned_to") if x.isdigit()]
-    by_id = {e.pk: e for e in Employee.objects.filter(pk__in=emp_ids, active=True)}
-    assignees = [by_id[i] for i in emp_ids if i in by_id] or [None]
-
-    description = (request.POST.get("description") or "").strip()
-    due_date = parse_date_param(request.POST.get("due_date"))
-    due_time = _parse_time(request.POST.get("due_time"))
-    repeat_rule = (request.POST.get("repeat_rule") or "").strip()[:20]
-    checklist_titles = [c.strip() for c in request.POST.getlist("checklist_item") if c.strip()]
-    # Only ids of real users — a stale or forged one used to fail the whole
-    # create with a foreign-key error.
-    subscriber_ids = list(User.objects.filter(
-        pk__in=[int(u) for u in request.POST.getlist("subscribers") if u.isdigit()],
-    ).values_list("pk", flat=True))
-
-    # Several assignees → sibling rows sharing a group id, so the Delegated
-    # list shows one task ("Mansi +4"), not one row per person.
-    group = uuid4().hex if len(assignees) > 1 else ""
-
-    created_tasks = []
-    with transaction.atomic():
-        for assignee in assignees:
-            task = Task.objects.create(
-                title=title[:255], description=description, category=category,
-                priority=priority, created_by=request.user, assigned_to=assignee,
-                due_date=due_date, due_time=due_time, repeat_rule=repeat_rule,
-                assign_group=group, silent=bool(request.POST.get("silent")),
-            )
-            for i, ct in enumerate(checklist_titles):
-                TaskChecklistItem.objects.create(task=task, title=ct[:255], order=i)
-            for uid in subscriber_ids:
-                TaskSubscriber.objects.get_or_create(task=task, user_id=uid)
-            log_activity(task, request.user, TaskActivity.CREATED, f"Created “{task.title}”.")
-            if assignee:
-                log_activity(task, request.user, TaskActivity.ASSIGNED,
-                             f"Assigned to {assignee.user.username}.")
-            created_tasks.append(task)
-
+    raw_max = request.POST.get("repeat_max")
+    created_tasks = create_task(
+        request.user, title=title, assignee_ids=request.POST.getlist("assigned_to"),
+        priority=priority, category=category, description=request.POST.get("description") or "",
+        due_date=parse_date_param(request.POST.get("due_date")),
+        due_time=_parse_time(request.POST.get("due_time")),
+        checklist=request.POST.getlist("checklist_item"),
+        subscriber_ids=request.POST.getlist("subscribers"), silent=bool(request.POST.get("silent")),
+        repeat_rule=(request.POST.get("repeat_rule") or "").strip(),
+        repeat_end=parse_date_param(request.POST.get("repeat_end_date")),
+        repeat_max=int(raw_max) if (raw_max or "").isdigit() and int(raw_max) > 0 else None,
+    )
     first = created_tasks[0]
 
     # Attachments + voice note attach to the first task (best-effort).
@@ -617,12 +587,6 @@ def task_create(request):
         else:
             log_activity(first, request.user, TaskActivity.VOICENOTE_UPLOADED, "Voice note")
 
-    # One series for the whole group: build_recurrence links every sibling.
-    _maybe_create_recurrence(request, first)
-    for task in created_tasks:
-        notify_task(task, request.user, "New task assigned",
-                    f"{request.user.username} assigned you “{task.title}”.", event="assigned")
-
     if warnings:
         messages.warning(request, " ".join(warnings))
     if len(created_tasks) > 1:
@@ -630,15 +594,6 @@ def task_create(request):
         return redirect("clients:task_dashboard")
     messages.success(request, f"Task #{first.pk} created.")
     return redirect("clients:task_detail", pk=first.pk)
-
-
-def _maybe_create_recurrence(request, task):
-    """If the create form requested a repeat, spin up a RecurringTaskRule."""
-    freq = (request.POST.get("repeat_rule") or "").strip()
-    end_date = parse_date_param(request.POST.get("repeat_end_date"))
-    raw_max = request.POST.get("repeat_max")
-    max_occ = int(raw_max) if (raw_max or "").isdigit() and int(raw_max) > 0 else None
-    return build_recurrence(task, freq, request.user, end_date=end_date, max_occ=max_occ)
 
 
 # ─────────────────────────────── edit ───────────────────────────────
@@ -852,15 +807,7 @@ def task_remove_subscriber(request, pk):
 @require_POST
 def task_add_comment(request, pk):
     task = _visible_task_or_404(request, pk)
-    body = (request.POST.get("body") or "").strip()
-    if body:
-        TaskComment.objects.create(task=task, author=request.user, body=body)
-        log_activity(task, request.user, TaskActivity.COMMENT_ADDED, body[:200])
-        # @mentioned users get a personal ring; the rest the generic one.
-        mentioned = notify_mentions(task, request.user, body)
-        notify_task(task, request.user, "New comment on a task",
-                    f"{request.user.username} commented on “{task.title}”.",
-                    event="comment_added", exclude_users=mentioned, group=True)
+    add_comment(task, request.user, request.POST.get("body"))  # @mentions ring personally
     return _back(request, task)
 
 

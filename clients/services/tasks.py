@@ -227,6 +227,77 @@ def sync_group_assignees(task, employee_ids, actor):
                     f"{actor.username} assigned you “{new.title}”.", event="assigned")
 
 
+def create_task(actor, *, title, assignee_ids=(), description="", priority=None, category=None,
+                due_date=None, due_time=None, client=None, checklist=(), subscriber_ids=(),
+                silent=False, repeat_rule="", repeat_end=None, repeat_max=None):
+    """Create a task — one row per assignee sharing an `assign_group` — and tell them.
+
+    The one implementation behind the web Assign popup, the app's Assign
+    screen and Thunder AI. Returns the created rows (the first one is the
+    task's "home" row: attachments and the recurrence hang off it).
+    """
+    from uuid import uuid4
+
+    from django.contrib.auth.models import User
+    from django.db import transaction
+
+    from ..models import Employee, Task, TaskChecklistItem, TaskSubscriber
+
+    if priority not in dict(Task.PRIORITY_CHOICES):
+        priority = Task.PRIORITY_MEDIUM
+    ids = [int(x) for x in assignee_ids if str(x).isdigit()]
+    by_id = {e.pk: e for e in Employee.objects.filter(pk__in=ids, active=True).select_related("user")}
+    assignees = [by_id[i] for i in ids if i in by_id] or [None]
+    # Only ids of real users — a stale or forged one used to fail the whole
+    # create with a foreign-key error.
+    subs = list(User.objects.filter(
+        pk__in=[int(u) for u in subscriber_ids if str(u).isdigit()]).values_list("pk", flat=True))
+    checklist = [c.strip() for c in checklist if (c or "").strip()]
+    # Several assignees → sibling rows sharing a group id, so the Delegated
+    # list shows one task ("Mansi +4"), not one row per person.
+    group = uuid4().hex if len(assignees) > 1 else ""
+
+    created = []
+    with transaction.atomic():
+        for assignee in assignees:
+            task = Task.objects.create(
+                title=title.strip()[:255], description=(description or "").strip(), category=category,
+                priority=priority, created_by=actor, assigned_to=assignee,
+                due_date=due_date, due_time=due_time, client=client,
+                repeat_rule=(repeat_rule or "")[:20], assign_group=group, silent=bool(silent),
+            )
+            for i, ct in enumerate(checklist):
+                TaskChecklistItem.objects.create(task=task, title=ct[:255], order=i)
+            for uid in subs:
+                TaskSubscriber.objects.get_or_create(task=task, user_id=uid)
+            log_activity(task, actor, TaskActivity.CREATED, f"Created “{task.title}”.")
+            if assignee:
+                log_activity(task, actor, TaskActivity.ASSIGNED, f"Assigned to {assignee.user.username}.")
+            created.append(task)
+    if repeat_rule:   # one series for the whole group — it links every sibling
+        build_recurrence(created[0], repeat_rule, actor, end_date=repeat_end, max_occ=repeat_max)
+    for task in created:
+        notify_task(task, actor, "New task assigned",
+                    f"{actor.username} assigned you “{task.title}”.", event="assigned")
+    return created
+
+
+def add_comment(task, actor, text):
+    """Comment on a task: one thread for the whole group; @mentions ring personally."""
+    from ..models import TaskComment
+
+    text = (text or "").strip()
+    if not text:
+        return None
+    comment = TaskComment.objects.create(task=task, author=actor, body=text)
+    log_activity(task, actor, TaskActivity.COMMENT_ADDED, text[:200])
+    mentioned = notify_mentions(task, actor, text)
+    notify_task(task, actor, "New comment on a task",
+                f"{actor.username} commented on “{task.title}”.",
+                event="comment_added", exclude_users=mentioned, group=True)
+    return comment
+
+
 def _parse_date(raw):
     from datetime import datetime
     try:

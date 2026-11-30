@@ -16,7 +16,7 @@ from django.contrib.auth.models import User
 from django.test import Client as TestClient, TestCase
 from django.urls import reverse
 
-from clients.models import AuditLog, Client, Employee, InsurancePolicy, Lead, Task, TaskComment
+from clients.models import AuditLog, Client, Employee, InsurancePolicy, Lead, LeadRemark, Task, TaskComment
 from clients.services import assistant, thunder
 
 ADMIN_NAV = {"is_admin": True, "dashboard_admin": True, "can_approve": True, "can_incentives": True,
@@ -166,8 +166,9 @@ class AskTests(TestCase):
                 NS(type="tool_use", id="tu1", name="search", input={"text": "meera"})]),
             NS(stop_reason="end_turn", content=[NS(type="thinking", thinking=""), NS(type="text", text="Found her.")]),
         )
-        reply, used = assistant.ask([{"role": "user", "text": "find meera"}], self.admin.user, ADMIN_NAV, client=fake)
-        self.assertEqual((reply, used), ("Found her.", ["search"]))
+        reply, used, drafts = assistant.ask([{"role": "user", "text": "find meera"}], self.admin.user, ADMIN_NAV,
+                                            client=fake)
+        self.assertEqual((reply, used, drafts), ("Found her.", ["search"], []))
         # [question, tool call, tool results, answer] — the mock holds the same growing list
         result = create.call_args_list[1].kwargs["messages"][2]["content"][0]
         self.assertEqual(result["tool_use_id"], "tu1")
@@ -204,6 +205,94 @@ class AskTests(TestCase):
     def test_history_must_end_on_a_question(self):
         r = self._post(self.admin.user, [{"role": "assistant", "text": "hello"}])
         self.assertEqual(r.status_code, 400)
+
+
+class ChangeTests(TestCase):
+    """The bot drafts; only a person's Confirm writes, once, through the shared services."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = _employee("ch_admin", role="admin")
+        cls.other_admin = _employee("ch_admin2", role="admin")
+        cls.emp = _employee("ch_emp", first="Priya")
+        cls.client_ = Client.objects.create(name="Kiran Desai")
+        cls.lead = Lead.objects.create(customer_name="Mohan Lal", assigned_to=cls.emp, stage="prospect")
+
+    def _confirm(self, user, token):
+        c = TestClient()
+        c.force_login(user)
+        return c.post(reverse("clients:thunder_act"), json.dumps({"token": token}),
+                      content_type="application/json")
+
+    def test_drafting_writes_nothing_and_confirm_writes_once(self):
+        card = assistant.draft("propose_task", {
+            "title": "Collect PAN copy", "assignee_ids": [self.emp.id], "client_id": self.client_.id,
+            "due_date": "2030-01-15", "due_time": "11:00", "priority": "high"}, self.admin.user)
+        self.assertIn("Assigned to: Priya", card["lines"])
+        self.assertIn("Client: Kiran Desai", card["lines"])
+        self.assertFalse(Task.objects.filter(title="Collect PAN copy").exists())
+
+        r = self._confirm(self.admin.user, card["token"])
+        self.assertEqual(r.status_code, 200, r.content)
+        task = Task.objects.get(title="Collect PAN copy")
+        self.assertEqual((task.assigned_to, task.client, task.priority, task.created_by),
+                         (self.emp, self.client_, "high", self.admin.user))
+        self.assertTrue(AuditLog.objects.filter(action="assistant.act").exists())
+        self.assertEqual(self._confirm(self.admin.user, card["token"]).status_code, 400)  # a double tap
+        self.assertEqual(Task.objects.filter(title="Collect PAN copy").count(), 1)
+
+    def test_a_token_is_for_its_own_admin_and_cannot_be_forged(self):
+        card = assistant.draft("propose_lead_remark", {"lead_id": self.lead.id, "text": "Wants a term plan"},
+                               self.admin.user)
+        self.assertEqual(self._confirm(self.other_admin.user, card["token"]).status_code, 400)
+        self.assertEqual(self._confirm(self.admin.user, card["token"] + "x").status_code, 400)
+        self.assertEqual(self._confirm(self.emp.user, card["token"]).status_code, 403)
+        self.assertFalse(LeadRemark.objects.filter(lead=self.lead).exists())
+        self.assertEqual(self._confirm(self.admin.user, card["token"]).status_code, 200)
+        self.assertTrue(LeadRemark.objects.filter(lead=self.lead, text="Wants a term plan").exists())
+
+    def test_task_update_and_lead_moves_go_through_the_services(self):
+        task = Task.objects.create(title="Call back", assigned_to=self.emp, created_by=self.admin.user)
+        card = assistant.draft("propose_task_update", {"task_id": task.id, "status": "completed",
+                                                       "comment": "Done on call"}, self.admin.user)
+        self._confirm(self.admin.user, card["token"])
+        task.refresh_from_db()
+        self.assertEqual(task.status, "completed")
+        self.assertTrue(TaskComment.objects.filter(task=task, body="Done on call").exists())
+
+        card = assistant.draft("propose_lead_stage", {"lead_id": self.lead.id, "stage": "approach"}, self.admin.user)
+        self.assertIn("Stage: Prospect", card["lines"][1])
+        self._confirm(self.admin.user, card["token"])
+        self.lead.refresh_from_db()
+        self.assertEqual(self.lead.stage, "approach")
+        self.assertTrue(self.lead.stage_events.filter(to_stage="approach").exists())
+
+        card = assistant.draft("propose_lead_followup", {"lead_id": self.lead.id, "date": "2030-02-01",
+                                                         "time": "10:30", "note": "Send quote"}, self.admin.user)
+        self._confirm(self.admin.user, card["token"])
+        self.assertTrue(Task.objects.filter(source_kind="lead", source_id=self.lead.id).exists())
+
+    def test_bad_drafts_are_refused_before_any_card(self):
+        for name, args in [
+            ("propose_task", {"title": "x", "assignee_ids": [999999]}),
+            ("propose_task", {"title": ""}),
+            ("propose_task_update", {"task_id": 999999, "status": "completed"}),
+            ("propose_lead_stage", {"lead_id": self.lead.id, "stage": "won"}),
+            ("propose_lead_followup", {"lead_id": self.lead.id, "date": "2020-01-01", "time": "10:00"}),
+        ]:
+            with self.assertRaises(assistant.ToolError, msg=name):
+                assistant.draft(name, args, self.admin.user)
+
+    def test_the_loop_hands_drafts_back_without_writing(self):
+        fake, _ = _fake_claude(
+            NS(stop_reason="tool_use", content=[NS(type="tool_use", id="t1", name="propose_task",
+                                                   input={"title": "Ring Kiran", "assignee_ids": [self.emp.id]})]),
+            NS(stop_reason="end_turn", content=[NS(type="text", text="Ready to confirm below.")]),
+        )
+        reply, used, drafts = assistant.ask([{"role": "user", "text": "task for priya"}], self.admin.user,
+                                            ADMIN_NAV, client=fake)
+        self.assertEqual((used, len(drafts), drafts[0]["title"]), (["propose_task"], 1, "Create task"))
+        self.assertFalse(Task.objects.filter(title="Ring Kiran").exists())
 
 
 class ShellTests(TestCase):

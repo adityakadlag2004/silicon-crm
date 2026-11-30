@@ -1143,12 +1143,26 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   `thunder_search`.
 - **Thunder AI** (`services/assistant.py`, `thunder_ask`) is Claude
   (`claude-sonnet-5-5`, Messages API, manual tool loop, effort `low`) with
-  **read-only** tools: `search`, `client_overview`, `query` (any model,
-  Django lookups, rows or aggregates) and `find_page` (the registry above).
+  read tools: `search`, `client_overview`, `query` (any model, Django
+  lookups, rows or aggregates) and `find_page` (the registry above).
   Every model's schema is generated from `_meta` into the cached system
   prompt, so a new field is visible with no edit. `HIDDEN_FIELDS` /
   `HIDDEN_MODELS` are the only things it can't read: password hashes, push
   tokens and device diagnostics.
+- **It changes things only on a person's Confirm** (owner's call,
+  2026-11-30). Five `propose_*` tools draft: create a task, update a task
+  (status / comment / due date), lead follow-up, lead remark, lead stage
+  move. A draft is validated against the database and shown as a card built
+  from database values, not the model's words. It is sealed in a signed
+  token (`django.core.signing`): one admin, one hour, one use, the last via
+  `cache.add`. `thunder_act` (and `/api/app/thunder/act/`) saves it through
+  the shared services, so rings, notifications and history all happen; each
+  save is an `assistant.act` AuditLog row. Nothing else is writable. Sales,
+  clients, policies and marking a lead lost stay on their own pages.
+- **Task create and comment have one implementation**:
+  `services.tasks.create_task` and `add_comment`, called by the web view,
+  the app API and the bot. The web and app each carried a copy until
+  2026-11-30.
 - **Admin-only**, because it reads everything, salaries included. Widening it
   means scoping `query` per role first. Throttled to 20 questions a minute,
   and every question is an `assistant.ask` AuditLog row.

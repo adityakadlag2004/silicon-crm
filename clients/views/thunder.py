@@ -40,11 +40,31 @@ def thunder_ask(request):
 
     nav = context_processors.nav(request)["nav"]
     try:
-        reply, used = assistant.ask(history, request.user, nav)
+        reply, used, drafts = assistant.ask(history, request.user, nav)
     except Exception:
         assistant.log.exception("Thunder AI failed")
         return JsonResponse({"ok": False, "error": "Thunder AI is unavailable right now — try again."}, status=502)
     # Who asked what of the whole book: the same trail as any sensitive read.
     AuditLog.objects.create(action="assistant.ask", actor=request.user,
                             summary=history[-1]["text"][:255], details={"tools": used})
-    return JsonResponse({"ok": True, "reply": reply})
+    return JsonResponse({"ok": True, "reply": reply, "actions": drafts})
+
+
+@admin_required
+@require_POST
+@throttle_view(max_requests=30, window_seconds=60, key_prefix="thunder.act", json_response=True)
+def thunder_act(request):
+    """Save a change Thunder AI drafted — only ever on a person's Confirm tap."""
+    try:
+        token = str(json.loads(request.body or b"{}").get("token") or "")
+    except (ValueError, AttributeError):
+        token = ""
+    if not token:
+        return JsonResponse({"ok": False, "error": "Nothing to confirm."}, status=400)
+    try:
+        done = assistant.confirm(token, request.user)
+    except assistant.ToolError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+    AuditLog.objects.create(action="assistant.act", actor=request.user,
+                            summary=done["message"][:255], details={"url": done.get("url")})
+    return JsonResponse({"ok": True, **done})
