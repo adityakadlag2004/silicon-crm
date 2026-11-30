@@ -1142,7 +1142,7 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   and team members for admins only) come from the same endpoint,
   `thunder_search`.
 - **Thunder AI** (`services/assistant.py`, `thunder_ask`) is Claude
-  (`claude-opus-5-5`, Messages API, manual tool loop, effort `low`) with
+  (`claude-sonnet-5-5`, Messages API, manual tool loop, effort `low`) with
   **read-only** tools: `search`, `client_overview`, `query` (any model,
   Django lookups, rows or aggregates) and `find_page` (the registry above).
   Every model's schema is generated from `_meta` into the cached system

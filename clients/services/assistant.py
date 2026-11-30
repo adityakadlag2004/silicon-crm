@@ -40,7 +40,7 @@ from django.utils import timezone
 
 log = logging.getLogger(__name__)
 
-MODEL = "claude-opus-5-5"
+MODEL = "claude-sonnet-5-5"  # owner's choice 2026-11-30: half Opus's price, enough for lookups
 MAX_STEPS = 8          # tool round-trips per question
 ROW_LIMIT = 50
 RESULT_CHARS = 40_000  # one tool result, serialised

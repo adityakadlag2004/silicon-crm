@@ -172,7 +172,7 @@ class AskTests(TestCase):
         result = create.call_args_list[1].kwargs["messages"][2]["content"][0]
         self.assertEqual(result["tool_use_id"], "tu1")
         self.assertIn("Meera Kulkarni", result["content"])
-        self.assertEqual(create.call_args.kwargs["model"], "claude-opus-5-5")
+        self.assertEqual(create.call_args.kwargs["model"], "claude-sonnet-5-5")
 
     def test_a_bad_tool_call_comes_back_as_an_error_not_a_crash(self):
         fake, create = _fake_claude(
