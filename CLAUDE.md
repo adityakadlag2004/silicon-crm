@@ -1166,6 +1166,13 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   dictates into the box rather than sending, so a misheard name can be fixed,
   and it is hidden where the browser has no recogniser (e.g. the Android
   WebView).
+- **The Android app has it too** (v4.46.0, `ui/ThunderAiScreen.kt`): a gold
+  ✨ button on Home and Menu for admins, plus Menu → Work. It posts to
+  `/clients/api/app/thunder/ask/`, the same view under the app prefix, so
+  limits and auditing match the web. The conversation lives in `ThunderChat`
+  (process memory), so following a link and coming back keeps it. Links route
+  through `routeLink`. The mic is `RecognizerIntent` (the phone's
+  recogniser, no RECORD_AUDIO permission) and dictates into the box.
 - `clients.test.test_thunder` pins all of it. The Claude client is faked.
 
 ## UI conventions (record shell)

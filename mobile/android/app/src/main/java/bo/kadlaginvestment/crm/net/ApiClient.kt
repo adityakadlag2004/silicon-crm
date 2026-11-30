@@ -147,6 +147,8 @@ object ApiClient {
         path: String,
         body: JSONObject,
         offlineQueue: android.content.Context? = null,
+        // Thunder AI answers after several lookups (2–20 s); everything else is quick.
+        readTimeoutMs: Int = 10000,
     ): Result = withContext(Dispatchers.IO) {
         val cookies = CookieManager.getInstance().getCookie(BackendClient.BASE_URL)
         if (cookies == null || !cookies.contains("sessionid=")) {
@@ -159,7 +161,7 @@ object ApiClient {
             conn = URL(BackendClient.BASE_URL + path).openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.connectTimeout = 10000
-            conn.readTimeout = 10000
+            conn.readTimeout = readTimeoutMs
             conn.doOutput = true
             conn.instanceFollowRedirects = false
             conn.setRequestProperty("Content-Type", "application/json")

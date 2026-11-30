@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
@@ -78,6 +79,7 @@ private data class MenuEntry(
 // Grouped, not one flat run of 21 rows in the order the screens happened to
 // ship. Group order is section order on screen; `groupBy` keeps it.
 private val ENTRIES = listOf(
+    MenuEntry(Icons.Filled.AutoAwesome, "Thunder AI (ask anything)", "Work", native = "ai", adminOnly = true),
     MenuEntry(Icons.Filled.People, "Clients", "Work", native = "clients"),
     MenuEntry(Icons.Filled.FilterAlt, "Lead Pipeline", "Work", native = "leads"),
     MenuEntry(Icons.Filled.Receipt, "All Sales", "Work", native = "sales"),

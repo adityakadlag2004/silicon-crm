@@ -192,6 +192,15 @@ class AskTests(TestCase):
         self.assertIn("isn't set up", r.json()["reply"])
         self.assertTrue(AuditLog.objects.filter(action="assistant.ask", summary="Drive link for Meera").exists())
 
+    def test_the_app_door_is_the_same_view(self):
+        for name in ("clients:thunder_ask", "clients:app_thunder_ask"):
+            c = TestClient()
+            c.force_login(self.emp.user)
+            r = c.post(reverse(name), json.dumps({"messages": [{"role": "user", "text": "hi"}]}),
+                       content_type="application/json")
+            self.assertEqual(r.status_code, 403, name)
+            self.assertIn("error", r.json())  # the app shows this sentence, not "session expired"
+
     def test_history_must_end_on_a_question(self):
         r = self._post(self.admin.user, [{"role": "assistant", "text": "hello"}])
         self.assertEqual(r.status_code, 400)

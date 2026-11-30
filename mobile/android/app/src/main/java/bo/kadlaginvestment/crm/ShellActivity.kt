@@ -35,6 +35,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
@@ -514,6 +515,20 @@ class ShellActivity : ComponentActivity() {
 
                 Scaffold(
                     snackbarHost = { bo.kadlaginvestment.crm.ui.AppMessageHost() },
+                    // Thunder AI, the same corner button as the web — Home and
+                    // Menu only: on Add Sale and Calls it would sit on top of
+                    // the screen's own buttons.
+                    floatingActionButton = {
+                        if (bo.kadlaginvestment.crm.ui.Session.isAdmin && overlay == null && (selected == 0 || selected == 4)) {
+                            androidx.compose.material3.FloatingActionButton(
+                                onClick = { overlay = "ai" },
+                                containerColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+                                contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                            ) {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = "Thunder AI")
+                            }
+                        }
+                    },
                     bottomBar = {
                         NavigationBar {
                             tabs.forEachIndexed { i, tab ->
@@ -633,6 +648,14 @@ class ShellActivity : ComponentActivity() {
                             onOpenSim = { overlay = "sim" },
                             // re-cache the popup grid/windows so changes apply now
                             onSaved = { Thread { syncCallConfigBlocking() }.start() },
+                        )
+                        overlay == "ai" -> bo.kadlaginvestment.crm.ui.ThunderAiScreen(
+                            modifier = m,
+                            onBack = { overlay = null },
+                            onSessionExpired = goLogin,
+                            // Links in answers go where a notification's would:
+                            // native screen if there is one, else the web page.
+                            onOpenLink = routeLink,
                         )
                         overlay == "clients" -> ClientsScreen(
                             modifier = m,
