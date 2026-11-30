@@ -258,11 +258,22 @@ STATICFILES_DIRS = [BASE_DIR / 'static']
 if DEBUG:
     STATIC_ROOT = BASE_DIR / 'staticfiles'
     MEDIA_ROOT = BASE_DIR / 'media'
-    STATICFILES_STORAGE = 'django.contrib.staticfiles.storage.StaticFilesStorage'
 else:
     STATIC_ROOT = os.environ.get('STATIC_ROOT', str(BASE_DIR / 'staticfiles'))
     MEDIA_ROOT = os.environ.get('MEDIA_ROOT', str(BASE_DIR / 'media'))
-    STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+
+# Production fingerprints every static file (ki-shell.css -> ki-shell.3f9a1c.css),
+# so a changed file is a new URL and no browser can keep the old one. Django 5.1
+# removed STATICFILES_STORAGE; the line that set this was silently ignored until
+# 2026-11-30, and browsers showed new pages with last release's stylesheet.
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage" if DEBUG
+                    else "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
+# A {% static %} name missing from the manifest falls back to the plain URL
+# instead of a 500: a typo'd asset must never take a page down.
+WHITENOISE_MANIFEST_STRICT = False
 
 MEDIA_URL = '/media/'
 

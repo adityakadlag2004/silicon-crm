@@ -150,13 +150,30 @@
     logEl.scrollTop = logEl.scrollHeight;
     return d;
   }
+  const EXAMPLES = ['Drive link for a client', 'Task updates on a client', 'Health renewals due this month',
+                    'Who sold the most life insurance this FY?', 'Overdue tasks of my team'];
   function paint() {
     logEl.innerHTML = '';
-    if (!history.length) bubble('assistant', 'Ask me anything about your book — e.g. **Drive link for Ramesh Patil**, **task updates on Sunita Joshi**, **health renewals due this month**, **who sold the most life insurance this FY**.', 'kn-ai-hint');
+    if (!history.length) {
+      const w = document.createElement('div');
+      w.className = 'kn-ai-welcome';
+      w.innerHTML = `<div class="kn-ai-avatar"><i class="bi bi-stars"></i></div>
+        <strong>Hi! Ask me anything about your book.</strong>
+        <span>Clients, policies, renewals, tasks, sales, leads, team: I read it all, live.</span>
+        <div class="kn-ai-chips">${EXAMPLES.map(q => `<button type="button" class="kn-ai-chip">${esc(q)}</button>`).join('')}</div>`;
+      w.addEventListener('click', e => {
+        const chip = e.target.closest('.kn-ai-chip');
+        if (!chip) return;
+        // Questions that need a name go to the box to finish; the rest are sent.
+        if (/a client/.test(chip.textContent)) { box.value = chip.textContent.replace('a client', ''); box.focus(); }
+        else send(chip.textContent);
+      });
+      logEl.appendChild(w);
+    }
     history.forEach(t => bubble(t.role, t.text));
   }
-  function openAi() { ai.hidden = false; store(OPEN, 1); paint(); box.focus(); }
-  function closeAi() { ai.hidden = true; store(OPEN); }
+  function openAi() { ai.hidden = false; document.body.classList.add('kn-ai-on'); store(OPEN, 1); paint(); box.focus(); }
+  function closeAi() { ai.hidden = true; document.body.classList.remove('kn-ai-on'); store(OPEN); stopMic(); }
 
   async function send(q) {
     q = (q || '').trim();
@@ -165,7 +182,9 @@
     if (!history.length) logEl.innerHTML = '';
     history.push({role: 'user', text: q});
     bubble('user', q);
-    const wait = bubble('assistant', 'Looking it up…', 'kn-ai-wait');
+    const wait = bubble('assistant', '', 'kn-ai-typing');
+    wait.innerHTML = '<span></span><span></span><span></span>';
+    wait.setAttribute('aria-label', 'Thunder AI is looking it up');
     try {
       const res = await fetch(askUrl, {
         method: 'POST', credentials: 'same-origin',
@@ -188,7 +207,36 @@
     }
   }
 
-  form.addEventListener('submit', e => { e.preventDefault(); const q = box.value; box.value = ''; send(q); });
+  // ── Mic: the browser's own speech recognition (Chrome, Edge, Safari). ──
+  // Dictates into the box rather than sending: a misheard client name should
+  // be fixable before it is asked. Hidden where the browser has no recogniser.
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const mic = document.getElementById('thunderAiMic');
+  let rec = null;
+  function stopMic() { if (rec) rec.stop(); }
+  if (SR && mic) {
+    mic.hidden = false;
+    mic.addEventListener('click', () => {
+      if (rec) { rec.stop(); return; }
+      rec = new SR();
+      rec.lang = 'en-IN';
+      rec.interimResults = true;
+      const before = box.value.trim() ? box.value.trim() + ' ' : '';
+      rec.onresult = e => { box.value = before + [...e.results].map(r => r[0].transcript).join(''); grow(); };
+      rec.onerror = e => {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed')
+          bubble('assistant', 'Microphone is blocked. Allow it for this site in the browser, then tap the mic again.', 'kn-ai-error');
+      };
+      rec.onend = () => { rec = null; mic.classList.remove('listening'); mic.setAttribute('aria-pressed', 'false'); box.focus(); };
+      mic.classList.add('listening');
+      mic.setAttribute('aria-pressed', 'true');
+      rec.start();
+    });
+  }
+
+  const grow = () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 120) + 'px'; };
+  box.addEventListener('input', grow);
+  form.addEventListener('submit', e => { e.preventDefault(); stopMic(); const q = box.value; box.value = ''; grow(); send(q); });
   box.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
   document.getElementById('thunderAiClose').addEventListener('click', closeAi);
   document.getElementById('thunderAiNew').addEventListener('click', () => { history = []; store(HIST); paint(); box.focus(); });

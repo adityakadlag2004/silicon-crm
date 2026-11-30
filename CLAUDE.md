@@ -1160,6 +1160,12 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   The SDK is imported lazily, so a worker pays its memory only once someone
   asks. A question runs inside one sync request (up to 8 tool round-trips),
   so gunicorn's `--timeout` must allow it.
+- The chat is a **floating button bottom-right** on every page (full screen on
+  a phone), with example-question chips and a **mic**. The mic is the
+  browser's own speech recognition (Chrome sends the audio to Google), it
+  dictates into the box rather than sending, so a misheard name can be fixed,
+  and it is hidden where the browser has no recogniser (e.g. the Android
+  WebView).
 - `clients.test.test_thunder` pins all of it. The Claude client is faked.
 
 ## UI conventions (record shell)
@@ -1325,6 +1331,11 @@ Production is a 1-vCPU / 1 GB droplet, so every fixed per-request cost counts.
      via `CompressedManifestStaticFilesStorage`, so a CSS/JS change that isn't
      collected never reaches a browser — the page ships with the old
      stylesheet and looks broken in ways no test catches.
+   - Fingerprinting is set by `STORAGES` in settings. Django 5.1 removed
+     `STATICFILES_STORAGE`, so until 2026-11-30 production served unhashed
+     names, and browsers paired new pages with the previous release's CSS.
+     Collectstatic fails on any CSS/JS `sourceMappingURL` that points at a
+     missing `.map`. Strip that comment when vendoring a minified file.
    - Reload gunicorn with `kill -HUP <master-pid>` (the master runs as
      `ubuntu`; there is no passwordless sudo on the droplet). Find it with
      `pgrep -af "[g]unicorn"` and HUP the **parent** — note the bracket, or
