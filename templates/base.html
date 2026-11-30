@@ -203,6 +203,12 @@
 
       <div class="kn-right">
         {% if request.user.is_authenticated %}
+          <button class="kn-thunder-btn" type="button" data-thunder-open aria-label="Search pages and records (Ctrl K)" title="Search (Ctrl K)">
+            <i class="bi bi-lightning-charge-fill"></i><span class="kn-thunder-hint">Search…</span><kbd>Ctrl K</kbd>
+          </button>
+          {% if nav.is_admin %}
+          <button class="kn-icon-btn kn-ai-btn" type="button" data-thunder-ai aria-label="Thunder AI" title="Thunder AI"><i class="bi bi-stars"></i></button>
+          {% endif %}
           {% if request.user.employee.role == "admin" or request.user.is_superuser %}
           <button class="kn-icon-btn" type="button" data-bs-toggle="modal" data-bs-target="#notificationsModal" title="Notifications">
             <i class="bi bi-bell-fill"></i>
@@ -234,6 +240,35 @@
     </header>
 
     <div class="kn-overlay" id="navOverlay"></div>
+
+    {% if request.user.is_authenticated %}
+    {# Thunder search — Ctrl K / "/" anywhere. Admins also get the AI drawer. #}
+    <div class="kn-thunder" id="thunder" hidden data-search-url="{% url 'clients:thunder_search' %}"{% if nav.is_admin %} data-ask-url="{% url 'clients:thunder_ask' %}" data-csrf="{{ csrf_token }}"{% endif %}>
+      <div class="kn-thunder-box" role="dialog" aria-modal="true" aria-label="Thunder search">
+        <div class="kn-thunder-field">
+          <i class="bi bi-lightning-charge-fill"></i>
+          <input type="search" id="thunderInput" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="thunderResults" aria-label="Search pages, clients, leads, policies" placeholder="Search pages, clients, phone, PAN, policy no.{% if nav.is_admin %} — or ask a question{% endif %}">
+          <button type="button" class="kn-thunder-close" data-thunder-close aria-label="Close search">Esc</button>
+        </div>
+        <div class="kn-thunder-results" id="thunderResults" role="listbox"></div>
+        <div class="kn-thunder-foot">↑ ↓ move · Enter open · Ctrl K or / opens from anywhere</div>
+      </div>
+    </div>
+    {% if nav.is_admin %}
+    <aside class="kn-ai" id="thunderAi" hidden aria-label="Thunder AI">
+      <div class="kn-ai-head">
+        <i class="bi bi-stars"></i><strong>Thunder AI</strong>
+        <button type="button" class="kn-icon-btn" id="thunderAiNew" aria-label="New chat" title="New chat"><i class="bi bi-plus-lg"></i></button>
+        <button type="button" class="kn-icon-btn" id="thunderAiClose" aria-label="Close" title="Close"><i class="bi bi-x-lg"></i></button>
+      </div>
+      <div class="kn-ai-log" id="thunderAiLog" aria-live="polite"></div>
+      <form class="kn-ai-form" id="thunderAiForm">
+        <textarea id="thunderAiInput" rows="2" placeholder="Ask about any client, policy, task, sale…" aria-label="Ask Thunder AI"></textarea>
+        <button type="submit" class="ki-btn ki-btn-primary ki-btn-sm" aria-label="Send" title="Send"><i class="bi bi-send-fill"></i></button>
+      </form>
+    </aside>
+    {% endif %}
+    {% endif %}
 
     {# ─────────── PAGE CONTENT ─────────── #}
     <main class="kn-content">
@@ -384,6 +419,7 @@
 
     <!-- Top navbar interactions -->
     <script src="{% static 'js/ki-shell-nav.js' %}"></script>
+    {% if request.user.is_authenticated %}<script src="{% static 'js/ki-thunder.js' %}"></script>{% endif %}
 
     <!-- Notifications Script -->
     <script>

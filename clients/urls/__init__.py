@@ -4,7 +4,7 @@ Each module holds the path() entries for one domain and they are
 assembled here under the single "clients" namespace, so every URL
 name stays `clients:<name>` and every path is unchanged.
 """
-from . import auth, clients, dashboards, team, reports, notifications, calls, tasks, links, api_app, sales, renewals, leads, campaigns, calendar, messaging, insurance
+from . import auth, clients, dashboards, team, reports, notifications, calls, tasks, links, api_app, sales, renewals, leads, campaigns, calendar, messaging, insurance, thunder
 
 app_name = "clients"
 
@@ -26,4 +26,5 @@ urlpatterns = [
     *calendar.urlpatterns,
     *messaging.urlpatterns,
     *insurance.urlpatterns,
+    *thunder.urlpatterns,
 ]

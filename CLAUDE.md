@@ -1129,6 +1129,39 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   "Not interested — stop chasing". The ringing AlarmRingActivity asks for an
   outcome too; it is the most-used Done path there is.
 
+## Thunder search and Thunder AI
+
+- **Thunder search** is the navbar's Ctrl K / `/` palette, for everyone.
+  `services/thunder.py` holds `_RAW`, the registry of every screen with the
+  words people type for it. **A new screen gets a registry line** or search
+  can't find it. Each entry is gated on a `context_processors.nav` flag, the
+  same flag as its menu item, so search never offers a page the menu hides.
+  Matching is word by word: exact, prefix, substring (4+ letters), then a typo
+  match against the registry's own words. Every word typed must land
+  somewhere. Records (clients, leads scoped by `Lead.team_q`, policy numbers,
+  and team members for admins only) come from the same endpoint,
+  `thunder_search`.
+- **Thunder AI** (`services/assistant.py`, `thunder_ask`) is Claude
+  (`claude-opus-5-5`, Messages API, manual tool loop, effort `low`) with
+  **read-only** tools: `search`, `client_overview`, `query` (any model,
+  Django lookups, rows or aggregates) and `find_page` (the registry above).
+  Every model's schema is generated from `_meta` into the cached system
+  prompt, so a new field is visible with no edit. `HIDDEN_FIELDS` /
+  `HIDDEN_MODELS` are the only things it can't read: password hashes, push
+  tokens and device diagnostics.
+- **Admin-only**, because it reads everything, salaries included. Widening it
+  means scoping `query` per role first. Throttled to 20 questions a minute,
+  and every question is an `assistant.ask` AuditLog row.
+- The browser keeps the chat as visible text only (sessionStorage). No
+  thinking block from an earlier turn is replayed, so preserved thinking's
+  prefix check has nothing to trip on. Inside one turn the loop appends
+  `response.content` verbatim. **Keep it append-only.**
+- Without `ANTHROPIC_API_KEY` it answers "isn't set up" and never raises.
+  The SDK is imported lazily, so a worker pays its memory only once someone
+  asks. A question runs inside one sync request (up to 8 tool round-trips),
+  so gunicorn's `--timeout` must allow it.
+- `clients.test.test_thunder` pins all of it. The Claude client is faked.
+
 ## UI conventions (record shell)
 
 - Every module screen leads with a breadcrumb and, for list screens, a KPI
