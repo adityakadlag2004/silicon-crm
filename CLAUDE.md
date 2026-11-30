@@ -1327,15 +1327,19 @@ Production is a 1-vCPU / 1 GB droplet, so every fixed per-request cost counts.
 1. `dev` green: `manage.py test clients` + `manage.py check` + `makemigrations --check`.
 2. `git push origin dev:main`
 3. On server: `cd ~/silicon-crm && git pull && venv/bin/pip install -r requirements.txt && venv/bin/python manage.py migrate && venv/bin/python manage.py collectstatic --noinput`
-   - **`collectstatic` is not optional.** WhiteNoise serves from `staticfiles/`
-     via `CompressedManifestStaticFilesStorage`, so a CSS/JS change that isn't
-     collected never reaches a browser — the page ships with the old
-     stylesheet and looks broken in ways no test catches.
-   - Fingerprinting is set by `STORAGES` in settings. Django 5.1 removed
-     `STATICFILES_STORAGE`, so until 2026-11-30 production served unhashed
-     names, and browsers paired new pages with the previous release's CSS.
-     Collectstatic fails on any CSS/JS `sourceMappingURL` that points at a
-     missing `.map`. Strip that comment when vendoring a minified file.
+   - **nginx serves `/static/` straight from the checkout**
+     (`alias ~/silicon-crm/static/`), not from `staticfiles/`. So `git pull`
+     is what ships CSS/JS. `collectstatic` only feeds WhiteNoise for requests
+     that reach Django; keep running it, it's harmless.
+   - **Never switch to hashed file names** (`ManifestStaticFilesStorage`).
+     They exist only in `staticfiles/`, so nginx 404s every asset. That
+     happened on 2026-11-30 and every page lost its CSS until rolled back.
+     Cache-busting is `config/static_storage.py` instead: each `{% static %}`
+     URL carries `?v=<file mtime>`, and `git pull` bumps it on exactly the
+     files that changed. Without it, nginx sends no cache headers and
+     browsers paired new pages with the previous release's stylesheet.
+   - Django 5.1 removed `STATICFILES_STORAGE`, so `STORAGES` is the only
+     setting that counts.
    - Reload gunicorn with `kill -HUP <master-pid>` (the master runs as
      `ubuntu`; there is no passwordless sudo on the droplet). Find it with
      `pgrep -af "[g]unicorn"` and HUP the **parent** — note the bracket, or

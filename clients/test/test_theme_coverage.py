@@ -323,3 +323,28 @@ class NavbarNotHiddenTests(TestCase):
         self.assertIn('class="kn-navbar"', html)
         self.assertIn('id="navMenu"', html)
         self.assertIn("kn-mono", html)   # sidebar module chips
+
+
+class StaticVersioningTests(TestCase):
+    """A deploy must change the URL of every static file it changes.
+
+    nginx serves /static/ from the checkout, so names stay plain (hashed names
+    404'd every asset on 2026-11-30); the version rides in ?v= instead.
+    """
+
+    def test_static_urls_are_plain_names_with_a_version(self):
+        from django.templatetags.static import static
+        self.assertRegex(static("css/ki-shell.css"), r"^/static/css/ki-shell\.css\?v=\d+$")
+
+    def test_a_changed_file_gets_a_new_url(self):
+        import os
+        from django.contrib.staticfiles import finders
+        from django.templatetags.static import static
+        path = finders.find("css/ki-shell.css")
+        st = os.stat(path)
+        before = static("css/ki-shell.css")
+        try:
+            os.utime(path, (st.st_atime, st.st_mtime + 100))
+            self.assertNotEqual(static("css/ki-shell.css"), before)
+        finally:
+            os.utime(path, (st.st_atime, st.st_mtime))
