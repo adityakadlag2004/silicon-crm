@@ -191,12 +191,12 @@ class CampaignProduct(models.Model):
     BENEFIT_CHOICES = [
         (BENEFIT_UNIT, "Custom points per unit"),
         (BENEFIT_TARGET, "One-time target payout"),
-        (BENEFIT_RATE, "Points with ₹-per-point slabs"),
+        (BENEFIT_RATE, "Slab rate (points per unit by total)"),
     ]
-    # BENEFIT_RATE: the amount becomes points at unit_amount/points_per_unit,
-    # and the employee's TOTAL campaign points pick the ₹ per point (each
-    # CampaignSlab: threshold = total points, payout = ₹ per point). The rate
-    # reached applies to every point in the window, not just the ones above it.
+    # BENEFIT_RATE: the employee's TOTAL amount in the window picks the points
+    # per unit_amount (each CampaignSlab: threshold = total ₹, payout = points
+    # per unit). The rate reached applies to the whole total, not just the
+    # part above the threshold. points_per_unit is unused.
 
     campaign = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name="products")
     product_ref = models.ForeignKey("Product", on_delete=models.CASCADE, related_name="campaign_products")
@@ -221,8 +221,8 @@ class CampaignProduct(models.Model):
 class CampaignSlab(models.Model):
     """Campaign-scoped slab. 'One-time target payout': when the employee's
     cumulative amount for this product WITHIN the campaign window reaches
-    `threshold`, the `payout` is awarded (delta-protected). 'Points with
-    ₹-per-point slabs': `threshold` is total points and `payout` is ₹ per point."""
+    `threshold`, the `payout` is awarded (delta-protected). 'Slab rate':
+    `threshold` is the total amount and `payout` is points per unit_amount."""
 
     campaign_product = models.ForeignKey(CampaignProduct, on_delete=models.CASCADE, related_name="slabs")
     threshold = models.DecimalField(

@@ -74,7 +74,7 @@
           <select class="form-select form-select-sm" id="cp-benefit-{{ cp.id }}" onchange="changeBenefitType({{ cp.id }})" aria-label="Benefit Type">
             <option value="unit" {% if cp.benefit_type == "unit" %}selected{% endif %}>Custom points per unit</option>
             <option value="target" {% if cp.benefit_type == "target" %}selected{% endif %}>One-time target payout</option>
-            <option value="rate" {% if cp.benefit_type == "rate" %}selected{% endif %}>Points with ₹-per-point slabs</option>
+            <option value="rate" {% if cp.benefit_type == "rate" %}selected{% endif %}>Slab rate (points per unit by total)</option>
           </select>
         </div>
 
@@ -84,7 +84,7 @@
             <label class="form-label" style="font-size:.78rem;font-weight:600;">Unit Amount (₹)</label>
             <input type="number" step="0.01" class="form-control form-control-sm" id="cp-unitamt-{{ cp.id }}" value="{{ cp.unit_amount|default_if_none:'' }}" onchange="saveProductField({{ cp.id }})" aria-label="Unit Amount (₹)">
           </div>
-          <div class="col-6">
+          <div class="col-6" id="cp-ppuwrap-{{ cp.id }}" style="{% if cp.benefit_type == "rate" %}display:none;{% endif %}">
             <label class="form-label" style="font-size:.78rem;font-weight:600;">Points Per Unit</label>
             <input type="number" step="0.001" class="form-control form-control-sm" id="cp-ppu-{{ cp.id }}" value="{{ cp.points_per_unit|default_if_none:'' }}" onchange="saveProductField({{ cp.id }})" aria-label="Points Per Unit">
           </div>
@@ -104,9 +104,9 @@
               <div style="font-size:.85rem;">
                 {% if slab.label %}<span class="badge bg-primary bg-opacity-10 text-primary me-1" style="font-size:.7rem;">{{ slab.label }}</span>{% endif %}
                 {% if cp.benefit_type == "rate" %}
-                <strong style="color:var(--ki-primary);">{{ slab.threshold|floatformat:0 }}+ pts</strong>
+                <strong style="color:var(--ki-primary);">₹{{ slab.threshold|floatformat:0 }}+</strong>
                 <i class="bi bi-arrow-right mx-1" style="font-size:.7rem;color:#94a3b8;"></i>
-                <strong style="color:#059669;">₹{{ slab.payout|floatformat:"-2" }} / pt</strong>
+                <strong style="color:#059669;">{{ slab.payout|floatformat:"-2" }} pts / ₹{{ cp.unit_amount|floatformat:0 }}</strong>
                 {% else %}
                 <strong style="color:var(--ki-primary);">₹{{ slab.threshold|floatformat:0 }}</strong>
                 <i class="bi bi-arrow-right mx-1" style="font-size:.7rem;color:#94a3b8;"></i>
@@ -200,7 +200,7 @@
           <select id="newProductBenefit" class="form-select" onchange="toggleNewProductFields()" aria-label="Benefit Type">
             <option value="unit">Custom points per unit</option>
             <option value="target">One-time target payout (add slabs after)</option>
-            <option value="rate">Points with ₹-per-point slabs (add slabs after)</option>
+            <option value="rate">Slab rate: points per unit by total (add slabs after)</option>
           </select>
         </div>
         <div class="row g-2" id="newProductUnitFields">
@@ -208,7 +208,7 @@
             <label class="form-label fw-semibold">Unit Amount (₹)</label>
             <input type="number" step="0.01" id="newProductUnit" class="form-control" value="1000" aria-label="Unit Amount (₹)">
           </div>
-          <div class="col-6">
+          <div class="col-6" id="newProductPPUWrap">
             <label class="form-label fw-semibold">Points Per Unit</label>
             <input type="number" step="0.001" id="newProductPPU" class="form-control" value="2" aria-label="Points Per Unit">
           </div>
@@ -390,8 +390,9 @@ function deleteCampaign(id, name) {
 
 /* ── Product CRUD ── */
 function toggleNewProductFields() {
-  const usesUnit = document.getElementById('newProductBenefit').value !== 'target';
-  document.getElementById('newProductUnitFields').style.display = usesUnit ? '' : 'none';
+  const benefit = document.getElementById('newProductBenefit').value;
+  document.getElementById('newProductUnitFields').style.display = benefit === 'target' ? 'none' : '';
+  document.getElementById('newProductPPUWrap').style.display = benefit === 'rate' ? 'none' : '';
 }
 
 function showAddProductModal(campaignId) {
@@ -426,6 +427,7 @@ function changeBenefitType(cpId) {
   const benefit = document.getElementById(`cp-benefit-${cpId}`).value;
   document.getElementById(`cp-unit-${cpId}`).style.display = benefit === 'target' ? 'none' : '';
   document.getElementById(`cp-target-${cpId}`).style.display = benefit === 'unit' ? 'none' : '';
+  document.getElementById(`cp-ppuwrap-${cpId}`).style.display = benefit === 'rate' ? 'none' : '';
   saveProductField(cpId);
 }
 
@@ -459,8 +461,9 @@ function deleteProduct(cpId, name) {
 /* ── Slab CRUD ── */
 function setSlabLabels(cpId) {
   const isRate = document.getElementById(`cp-benefit-${cpId}`).value === 'rate';
-  document.getElementById('slabThresholdLabel').textContent = isRate ? 'From total points' : 'Threshold (₹)';
-  document.getElementById('slabPayoutLabel').textContent = isRate ? '₹ per point' : 'Payout (Points)';
+  const unit = document.getElementById(`cp-unitamt-${cpId}`).value || 'unit';
+  document.getElementById('slabThresholdLabel').textContent = isRate ? 'From total (₹)' : 'Threshold (₹)';
+  document.getElementById('slabPayoutLabel').textContent = isRate ? `Points per ₹${unit}` : 'Payout (Points)';
 }
 
 function showAddSlabModal(cpId) {

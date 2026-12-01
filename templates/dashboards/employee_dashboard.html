@@ -48,23 +48,23 @@
           {% if c.pending_points %}<span class="challenge-pending">+{{ c.pending_points|floatformat:0 }} pending</span>{% endif %}
         </div>
       {% elif c.benefit_type == 'rate' %}
-        <!-- ₹-per-point slab challenge: the slab reached pays on every point -->
+        <!-- Slab-rate challenge: the slab reached pays on the whole total -->
         {% if c.top_reached %}
-          <div class="challenge-boost-badge challenge-trophy">🏆 Top slab — ₹{{ c.rate|floatformat:"-2" }} on every point!</div>
+          <div class="challenge-boost-badge challenge-trophy">🏆 Top slab — {{ c.rate|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }} on all of it!</div>
         {% else %}
-          <div class="challenge-boost-badge">🎁 {{ c.points_to_next|floatformat:0 }} more pts → ₹{{ c.next_rate|floatformat:"-2" }} on every point</div>
+          <div class="challenge-boost-badge">🎁 ₹{{ c.amount_to_next|inr }} more → {{ c.next_rate|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }} on all of it</div>
         {% endif %}
         <div class="challenge-progress-wrap">
           <div class="challenge-progress-bar">
             <div class="challenge-progress-fill" style="width:{{ c.progress|floatformat:0 }}%;"></div>
           </div>
           <div class="challenge-progress-labels">
-            <span>{{ c.campaign_points|floatformat:0 }} pts · ₹{{ c.rate|floatformat:"-2" }}/pt</span>
-            {% if not c.top_reached %}<span>Next: {{ c.next_threshold|floatformat:0 }} pts</span>{% else %}<span>Maxed out</span>{% endif %}
+            <span>₹{{ c.cumulative|inr }} · {{ c.rate|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }}</span>
+            {% if not c.top_reached %}<span>Next: ₹{{ c.next_threshold|inr }}</span>{% else %}<span>Maxed out</span>{% endif %}
           </div>
         </div>
         <div class="challenge-meta">
-          <span><i class="bi bi-cash-stack"></i> ₹{{ c.cumulative|floatformat:0 }} sold · ₹{{ c.earned_points|floatformat:0 }} earned</span>
+          <span><i class="bi bi-trophy-fill"></i> {{ c.earned_points|floatformat:0 }} pts earned</span>
           {% if c.pending_points %}<span class="challenge-pending">+{{ c.pending_points|floatformat:0 }} pending</span>{% endif %}
         </div>
       {% else %}

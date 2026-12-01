@@ -640,11 +640,14 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   points. `/clients/incentives/` is the admin structure page.
 - **Campaigns** (`/clients/campaigns/manage/`) replace the rule for their
   window. Three benefits: points per unit, one-time target payout, and
-  **points with ₹-per-point slabs** (`BENEFIT_RATE`, migration 0147): the
-  amount becomes points at unit/points-per-unit, and the employee's *total*
-  campaign points pick the ₹/point paid on **every** point (slab threshold =
-  points, payout = ₹/pt). Settled by the same window delta as the target
-  payout. Not on the app's campaign builder yet (it shows rate as "target").
+  **slab rate** (`BENEFIT_RATE`, migrations 0147–0148): the employee's *total*
+  amount in the window picks the points per `unit_amount`, paid on the
+  **whole** total (slab threshold = total ₹, payout = points per unit;
+  `points_per_unit` unused). Slabs are in ₹ and points because points are
+  rupees — a separate "campaign point" with a ₹/pt price was the first cut and
+  read as two currencies on the dashboard. Settled by the same window delta
+  as the target payout. Not on the app's campaign builder yet (it shows rate
+  as "target").
   `clients.test.test_campaign_rate` pins it.
 
 ## Monthly celebration (Business Report)

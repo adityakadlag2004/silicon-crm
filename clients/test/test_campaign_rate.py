@@ -1,5 +1,5 @@
-"""Campaign 'Points with ₹-per-point slabs': ₹100 of SIP = 1 point, and the
-employee's TOTAL campaign points pick the ₹/point paid on every point."""
+"""Campaign 'Slab rate': the employee's TOTAL SIP in the window picks the
+points per ₹1,000 (50 / 60 / 70 / 75), paid on the whole total."""
 import json
 from datetime import date
 from decimal import Decimal
@@ -25,9 +25,9 @@ class CampaignRateSlabTests(TestCase):
         camp = Campaign.objects.create(name="SIP League", start_date=date(2026, 12, 1), end_date=date(2026, 12, 31))
         cls.cp = CampaignProduct.objects.create(
             campaign=camp, product_ref=cls.sip, benefit_type=CampaignProduct.BENEFIT_RATE,
-            unit_amount=Decimal("100"), points_per_unit=Decimal("1"),
+            unit_amount=Decimal("1000"),
         )
-        for threshold, rate in (("0", "5"), ("501", "6"), ("1001", "7"), ("2001", "7.5")):
+        for threshold, rate in (("0", "50"), ("50001", "60"), ("100001", "70"), ("200001", "75")):
             CampaignSlab.objects.create(campaign_product=cls.cp, threshold=Decimal(threshold), payout=Decimal(rate))
 
     def _sale(self, amount, status="approved"):
@@ -38,30 +38,32 @@ class CampaignRateSlabTests(TestCase):
         return Sale.objects.filter(employee=self.emp).aggregate(t=Sum("points"))["t"]
 
     def test_crossing_a_slab_reprices_every_point(self):
-        first = self._sale("40000")                 # 400 pts × ₹5
+        first = self._sale("40000")                 # 40 × 50
         self.assertEqual(first.points, Decimal("2000"))
-        second = self._sale("20000")                # 600 pts × ₹6 = 3600 in all
+        second = self._sale("20000")                # ₹60,000 → 60 × 60 = 3600 in all
         self.assertEqual(second.points, Decimal("1600"))
         self.assertEqual(self._paid(), Decimal("3600"))
 
-        second.status = Sale.STATUS_REJECTED        # back under 501 → ₹5 again
+        second.status = Sale.STATUS_REJECTED        # back to ₹40,000 → 50 again
         second.save()
         recompute_sibling_sales(second)
         self.assertEqual(self._paid(), Decimal("2000"))
 
-    def test_century(self):
-        self.assertEqual(self._sale("250000").points, Decimal("18750"))  # 2500 × ₹7.50
+    def test_slab_edges(self):
+        self.assertEqual(self._sale("50000").points, Decimal("2500"))    # ₹50,000 is still 5%
+        self._sale("150001")                                             # ₹2,00,001 → 7.5% on all of it
+        self.assertEqual(self._paid(), Decimal("15000.075"))
 
     def test_builder_accepts_rate_and_a_zero_point_slab(self):
         self.client.force_login(self.user)
         camp = Campaign.objects.create(name="Next", start_date=date(2027, 1, 1), end_date=date(2027, 1, 31))
         r = self.client.post(reverse("clients:add_campaign_product", args=[camp.id]), json.dumps(
-            {"product_id": self.sip.id, "benefit_type": "rate", "unit_amount": "100", "points_per_unit": "1"}),
+            {"product_id": self.sip.id, "benefit_type": "rate", "unit_amount": "1000"}),
             content_type="application/json")
         self.assertEqual(r.status_code, 200, r.content)
         cp_id = r.json()["product"]["id"]
         r = self.client.post(reverse("clients:add_campaign_slab", args=[cp_id]),
-                             json.dumps({"threshold": "0", "payout": "5"}), content_type="application/json")
+                             json.dumps({"threshold": "0", "payout": "50"}), content_type="application/json")
         self.assertEqual(r.status_code, 200, r.content)
 
     def test_dashboard_card_shows_rate_and_next_slab(self):
@@ -75,5 +77,5 @@ class CampaignRateSlabTests(TestCase):
                             amount=Decimal("40000"), status="approved", date=today)
         self.client.force_login(rep.user)
         html = self.client.get(reverse("clients:employee_dashboard")).content.decode()
-        self.assertIn("101 more pts → ₹6 on every point", html)   # 400 pts, next slab 501
-        self.assertIn("400 pts · ₹5/pt", html)
+        self.assertIn("₹10,001 more → 60 pts per ₹1,000 on all of it", html)
+        self.assertIn("₹40,000 · 50 pts per ₹1,000", html)
