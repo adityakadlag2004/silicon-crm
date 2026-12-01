@@ -239,19 +239,18 @@
     <div class="kn-overlay" id="navOverlay"></div>
 
     {% if request.user.is_authenticated %}
-    {# Thunder search — Ctrl K / "/" anywhere. Admins also get the Thunder AI chat below. #}
-    <div class="kn-thunder" id="thunder" hidden data-search-url="{% url 'clients:thunder_search' %}"{% if nav.is_admin %} data-ask-url="{% url 'clients:thunder_ask' %}" data-act-url="{% url 'clients:thunder_act' %}" data-csrf="{{ csrf_token }}"{% endif %}>
+    {# Thunder search — Ctrl K / "/" anywhere, and the Thunder AI chat below. #}
+    <div class="kn-thunder" id="thunder" hidden data-search-url="{% url 'clients:thunder_search' %}" data-ask-url="{% url 'clients:thunder_ask' %}" data-act-url="{% url 'clients:thunder_act' %}" data-csrf="{{ csrf_token }}">
       <div class="kn-thunder-box" role="dialog" aria-modal="true" aria-label="Thunder search">
         <div class="kn-thunder-field">
           <i class="bi bi-lightning-charge-fill"></i>
-          <input type="search" id="thunderInput" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="thunderResults" aria-label="Search pages, clients, leads, policies" placeholder="Search pages, clients, phone, PAN, policy no.{% if nav.is_admin %} — or ask a question{% endif %}">
+          <input type="search" id="thunderInput" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="thunderResults" aria-label="Search pages, clients, leads, policies" placeholder="Search pages, clients, phone, PAN, policy no. — or ask a question">
           <button type="button" class="kn-thunder-close" data-thunder-close aria-label="Close search">Esc</button>
         </div>
         <div class="kn-thunder-results" id="thunderResults" role="listbox"></div>
         <div class="kn-thunder-foot">↑ ↓ move · Enter open · Ctrl K or / opens from anywhere</div>
       </div>
     </div>
-    {% if nav.is_admin %}
     {# Thunder AI — the chat button in the bottom-right corner of every page. #}
     <button type="button" class="kn-ai-fab" data-thunder-ai aria-label="Chat with Thunder AI" title="Chat with Thunder AI"><i class="bi bi-stars"></i></button>
     <aside class="kn-ai" id="thunderAi" hidden aria-label="Thunder AI chat">
@@ -268,7 +267,6 @@
         <button type="submit" class="kn-ai-send" aria-label="Send" title="Send"><i class="bi bi-arrow-up"></i></button>
       </form>
     </aside>
-    {% endif %}
     {% endif %}
 
     {# ─────────── PAGE CONTENT ─────────── #}

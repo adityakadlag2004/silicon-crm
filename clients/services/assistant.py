@@ -22,8 +22,13 @@ so a new model or field is visible to the bot with no edit here.
 **Changes are drafts until a person confirms.** The ``propose_*`` tools
 (create/update a task, lead follow-up, remark, stage) validate and return a
 card; ``confirm()`` saves it through the shared services when the user taps
-Confirm. See "Changes" below. Admin-only (``views.thunder``), because it
-reads everything — salaries and every employee's book included.
+Confirm. See "Changes" below.
+
+**Everyone can ask; each person reads what their own screens show**
+(``Scope``). Admins read everything; managers everything but salaries;
+an employee every client (and its policies, claims, external policies — the
+profile is open to all) but only their own sales, renewals, leads, tasks,
+calls, targets and points. Owner's call, 2026-12-01.
 
 History between turns is the visible text only (the browser holds it): no
 thinking block from an earlier turn is ever replayed, so there is nothing for
@@ -43,7 +48,7 @@ from django.contrib.auth import get_user_model
 from django.core import signing
 from django.core.cache import cache
 from django.core.exceptions import FieldDoesNotExist
-from django.db.models import Avg, Count, Max, Min, Sum
+from django.db.models import Avg, Count, ForeignObjectRel, Max, Min, Q, Sum
 from django.urls import reverse
 from django.utils import timezone
 
@@ -56,6 +61,12 @@ RESULT_CHARS = 40_000  # one tool result, serialised
 
 HIDDEN_FIELDS = {"password", "token", "session_key", "session_data"}
 HIDDEN_MODELS = {"PushDevice", "AppDeviceStatus", "SavedTaskFilter"}
+SECRET_FIELDS = {"salary"}  # admins only (owner's call 2026-12-01)
+# What a plain employee reads in full: every client and what hangs off a
+# client (the profile is open to everyone), plus the catalog and directory.
+# Their own rows of the tables in `_own_rows`; nothing else.
+OPEN_MODELS = {"Client", "Family", "InsurancePolicy", "InsuranceClaim", "ClaimActivity", "ClaimDocument",
+               "ExternalPolicy", "TaxHarvest", "Product", "Branch", "TaskCategory", "Employee", "User"}
 AGGREGATES = {"count": Count, "sum": Sum, "avg": Avg, "min": Min, "max": Max}
 
 # Model -> detail page, so every row the bot cites can be linked.
@@ -78,6 +89,45 @@ def _models():
     return found
 
 
+def _own_rows(emp, uid):
+    """model -> Q of the rows that are this employee's — the rules their screens use."""
+    from ..models import Lead, Task
+
+    leads = Lead.objects.filter(Lead.team_q(emp)).values("pk")
+    # views.tasks._scoped_qs: made by, given to, or watched by them
+    tasks = Task.objects.filter(Q(created_by_id=uid) | Q(assigned_to__user_id=uid)
+                                | Q(subscribers__user_id=uid)).values("pk")
+    rows = {m: Q(employee=emp) for m in ("Sale", "Renewal", "IncentiveAccrual", "BonusPayout", "EmployeeTarget",
+                                         "MonthlyTargetHistory", "EmployeeMilestone", "CallFollowUp",
+                                         "CallLogEntry", "CalendarEvent")}
+    rows.update({m: Q(lead__in=leads) for m in ("LeadInterest", "LeadRemark", "LeadStageEvent",
+                                                "LeadFamilyMember", "LeadGoal")})
+    rows.update({m: Q(task__in=tasks) for m in ("TaskComment", "TaskActivity", "TaskAttachment",
+                                                "TaskChecklistItem", "TaskSubscriber")})
+    rows.update(Lead=Q(pk__in=leads), Task=Q(pk__in=tasks), Notification=Q(recipient_id=uid))
+    return rows
+
+
+class Scope:
+    """What the asking person may read. No user = everything (tests, shell)."""
+
+    def __init__(self, user=None):
+        from .. import permissions
+
+        admin = user is None or permissions.is_admin(user)
+        emp = None if user is None else permissions.get_employee(user)
+        self.hidden = HIDDEN_FIELDS if admin else HIDDEN_FIELDS | SECRET_FIELDS
+        self.limited = not admin and not permissions.is_manager(user)
+        # No employee profile: OPEN_MODELS only (Q(employee=None) would match unassigned rows)
+        self.rows = _own_rows(emp, user.pk) if self.limited and emp else {}
+
+    def readable(self, model_name):
+        return not self.limited or model_name in OPEN_MODELS or model_name in self.rows
+
+    def rows_of(self, model_name):
+        return self.rows.get(model_name, Q())
+
+
 def _link(model_name, pk):
     if model_name not in DETAIL_URLS or pk is None:
         return None
@@ -95,16 +145,21 @@ _TYPES = {"CharField": "str", "TextField": "text", "EmailField": "str", "URLFiel
           "TimeField": "time", "JSONField": "json", "FileField": "file", "ImageField": "file"}
 
 
-def schema_text():
+def schema_text(scope=None):
     """One line per model: fields with types/choices, `fk->Model`, `reverse<-Model`."""
+    scope = scope or Scope()
     lines = []
     for name, model in sorted(_models().items()):
+        if not scope.readable(name):
+            continue
         parts = []
         for f in model._meta.get_fields():
-            if f.name in HIDDEN_FIELDS:
+            if f.name in scope.hidden:
                 continue
             if f.is_relation and f.related_model:
                 rel = f.related_model.__name__
+                if scope.limited and (isinstance(f, ForeignObjectRel) or not scope.readable(rel)):
+                    continue  # _check_path refuses these for an employee
                 if f.many_to_many:
                     parts.append(f"{f.name}*{rel}")
                 elif f.concrete:
@@ -127,10 +182,17 @@ class ToolError(Exception):
     """Returned to the model as an is_error tool result, so it can correct itself."""
 
 
-def _check_path(model, path):
-    """Refuse hidden fields anywhere on a lookup path; Django validates the rest."""
+def _check_path(model, path, scope):
+    """Refuse hidden fields anywhere on a lookup path; Django validates the rest.
+
+    An employee's path only steps forward (child -> parent): `client__sales`
+    would total the whole firm's sales from one open client. And it steps into
+    a table they see only their own rows of only while every table before it
+    was one too — a comment's task is theirs, a policy's source sale may not be.
+    """
+    own = model.__name__ in scope.rows
     for part in path.lstrip("-").split("__"):
-        if part in HIDDEN_FIELDS:
+        if part in scope.hidden:
             raise ToolError(f"'{part}' is not readable")
         try:
             field = model._meta.get_field(part)
@@ -138,13 +200,22 @@ def _check_path(model, path):
             return  # a lookup (icontains, year, …) or a bad name Django will report
         if field.is_relation and field.related_model:
             model = field.related_model
+            if scope.limited:
+                name = model.__name__
+                if isinstance(field, ForeignObjectRel):
+                    raise ToolError(f"'{part}' goes back through a link — query {name} directly")
+                if not scope.readable(name) or (name in scope.rows and not own):
+                    raise ToolError(f"'{part}' leads to {name} records this person can't see")
+                own = own and name in scope.rows
 
 
 def tool_query(model, filters=None, exclude=None, fields=None, order_by=None,
-               limit=20, aggregate=None, group_by=None):
-    models = _models()
+               limit=20, aggregate=None, group_by=None, scope=None):
+    scope, models = scope or Scope(), _models()
     if model not in models:
         raise ToolError(f"unknown model {model!r}")
+    if not scope.readable(model):
+        raise ToolError(f"{model} is not readable for this person")
     M = models[model]
     filters, exclude = filters or {}, exclude or {}
     order_by, group_by, aggregate = order_by or [], group_by or [], aggregate or {}
@@ -156,9 +227,9 @@ def tool_query(model, filters=None, exclude=None, fields=None, order_by=None,
         aggs[alias] = AGGREGATES[fn](field, distinct=(fn == "count"))
     for path in [*filters, *exclude, *(fields or []), *order_by, *group_by,
                  *(str(s).partition(":")[2] for s in aggregate.values())]:
-        _check_path(M, path)
+        _check_path(M, path, scope)
 
-    qs = M.objects.filter(**filters)
+    qs = M.objects.filter(scope.rows_of(model)).filter(**filters)
     if exclude:
         qs = qs.exclude(**exclude)
     limit = max(1, min(int(limit or 20), ROW_LIMIT))
@@ -171,7 +242,7 @@ def tool_query(model, filters=None, exclude=None, fields=None, order_by=None,
                     .order_by(*(order_by or ["-" + next(iter(aggs))]))[:limit + 1])
         return {"groups": rows[:limit], "truncated": len(rows) > limit}
 
-    fields = fields or [f.name for f in M._meta.concrete_fields if f.name not in HIDDEN_FIELDS]
+    fields = fields or [f.name for f in M._meta.concrete_fields if f.name not in scope.hidden]
     if "id" not in fields and model in DETAIL_URLS:
         fields = ["id", *fields]
     if order_by:
@@ -199,11 +270,14 @@ def _person(emp):
     return str(emp) if emp else None
 
 
-def tool_client_overview(client_id):
+def tool_client_overview(client_id, scope=None):
+    """The client profile in one call. The profile (portfolio, policies, claims) is
+    open to everyone; tasks, follow-ups, unapproved sales and leads are scoped."""
     from ..models import (CallFollowUp, Client, ExternalPolicy, InsuranceClaim, InsurancePolicy,
                           Sale, Task, TaskActivity, TaskComment)
     from . import holdings
 
+    scope = scope or Scope()
     c = Client.objects.select_related("mapped_to__user", "family").filter(id=client_id).first()
     if not c:
         raise ToolError(f"no client with id {client_id}")
@@ -222,7 +296,7 @@ def tool_client_overview(client_id):
     } for e in holdings.portfolio(c)]
 
     # Tasks: a group task is one task with a row per assignee — fold them.
-    rows = list(Task.objects.filter(client=c, is_deleted=False)
+    rows = list(Task.objects.filter(scope.rows_of("Task"), client=c, is_deleted=False)
                 .select_related("assigned_to__user", "created_by", "category")
                 .order_by("-updated_at")[:200])
     ids = [t.id for t in rows]
@@ -265,7 +339,7 @@ def tool_client_overview(client_id):
         "sales_not_approved": [
             {"date": s.date, "product": s.product_name_snapshot or s.product, "amount": s.amount,
              "status": s.status, "by": _person(s.employee), "reason": s.rejection_reason or None}
-            for s in Sale.objects.filter(client=c).exclude(status=Sale.STATUS_APPROVED)
+            for s in Sale.objects.filter(scope.rows_of("Sale"), client=c).exclude(status=Sale.STATUS_APPROVED)
             .select_related("employee__user").order_by("-date")[:10]],
         "policies": [
             {"id": p.id, "url": _link("InsurancePolicy", p.id), "number": p.policy_number,
@@ -288,10 +362,10 @@ def tool_client_overview(client_id):
         "recently_closed_tasks": closed[:5],
         "pending_call_followups": [
             {"at": f.scheduled_at, "note": f.note, "attempts": f.attempts, "employee": _person(f.employee)}
-            for f in CallFollowUp.objects.filter(client=c, status="pending")
+            for f in CallFollowUp.objects.filter(scope.rows_of("CallFollowUp"), client=c, status="pending")
             .select_related("employee__user").order_by("scheduled_at")[:10]],
         "leads": [{"id": ld.id, "url": _link("Lead", ld.id), "stage": ld.stage}
-                  for ld in c.source_lead.all()[:5]],
+                  for ld in c.source_lead.filter(scope.rows_of("Lead"))[:5]],
     }
 
 
@@ -330,14 +404,15 @@ def _when(d, t):
     return f"{d:%d %b %Y}" + (f", {t:%I:%M %p}" if t else "") if d else "no due date"
 
 
-def _get(model_name, pk, what):
-    obj = _models()[model_name].objects.filter(pk=pk).first() if str(pk).isdigit() else None
+def _get(model_name, pk, what, scope):
+    qs = _models()[model_name].objects.filter(scope.rows_of(model_name))
+    obj = qs.filter(pk=pk).first() if str(pk).isdigit() else None
     if obj is None:
-        raise ToolError(f"no {what} with id {pk!r} — look it up with search or query first")
+        raise ToolError(f"no {what} this person can see with id {pk!r} — look it up with search or query first")
     return obj
 
 
-def propose_task(args):
+def propose_task(args, scope):
     from ..models import Employee, Task
 
     title = str(args.get("title") or "").strip()
@@ -352,7 +427,7 @@ def propose_task(args):
     if priority not in dict(Task.PRIORITY_CHOICES):
         raise ToolError(f"priority must be one of {list(dict(Task.PRIORITY_CHOICES))}")
     d, t = _day(args.get("due_date"), "due_date"), _clock(args.get("due_time"))
-    client = _get("Client", args["client_id"], "client") if args.get("client_id") else None
+    client = _get("Client", args["client_id"], "client", scope) if args.get("client_id") else None
     checklist = [str(c).strip()[:255] for c in args.get("checklist") or [] if str(c).strip()]
     action = {"kind": "create_task", "title": title[:255], "assignee_ids": ids,
               "description": str(args.get("description") or "").strip(), "priority": priority,
@@ -369,10 +444,10 @@ def propose_task(args):
     return action, "Create task", lines
 
 
-def propose_task_update(args):
+def propose_task_update(args, scope):
     from ..models import Task
 
-    task = _get("Task", args.get("task_id"), "task")
+    task = _get("Task", args.get("task_id"), "task", scope)
     if task.is_deleted:
         raise ToolError("that task is in the bin")
     action, lines = {"kind": "update_task", "task_id": task.pk}, [f"Task #{task.pk} “{task.title}”"]
@@ -395,8 +470,8 @@ def propose_task_update(args):
     return action, "Update task", lines
 
 
-def propose_lead_followup(args):
-    lead = _get("Lead", args.get("lead_id"), "lead")
+def propose_lead_followup(args, scope):
+    lead = _get("Lead", args.get("lead_id"), "lead", scope)
     d, t = _day(args.get("date"), "date"), _clock(args.get("time"))
     if not d or not t:
         raise ToolError("a follow-up needs both date (YYYY-MM-DD) and time (HH:MM)")
@@ -410,8 +485,8 @@ def propose_lead_followup(args):
     return action, "Schedule lead follow-up", lines
 
 
-def propose_lead_remark(args):
-    lead = _get("Lead", args.get("lead_id"), "lead")
+def propose_lead_remark(args, scope):
+    lead = _get("Lead", args.get("lead_id"), "lead", scope)
     text = str(args.get("text") or "").strip()[:2000]
     if not text:
         raise ToolError("the remark is empty")
@@ -419,10 +494,10 @@ def propose_lead_remark(args):
             [f"Lead: {lead.customer_name}", f"“{text[:300]}”"])
 
 
-def propose_lead_stage(args):
+def propose_lead_stage(args, scope):
     from ..models import Lead
 
-    lead = _get("Lead", args.get("lead_id"), "lead")
+    lead = _get("Lead", args.get("lead_id"), "lead", scope)
     stages = dict(Lead.STAGE_CHOICES)
     if args.get("stage") not in stages:
         raise ToolError(f"stage must be one of {list(stages)}")
@@ -441,9 +516,9 @@ PROPOSALS = {"propose_task": propose_task, "propose_task_update": propose_task_u
              "propose_lead_stage": propose_lead_stage}
 
 
-def draft(name, args, user):
+def draft(name, args, user, scope=None):
     """Validate a proposed change and seal it for this user. Returns the card."""
-    action, title, lines = PROPOSALS[name](args)
+    action, title, lines = PROPOSALS[name](args, scope or Scope(user))
     token = signing.dumps({"uid": user.pk, "a": action}, salt=ACTION_SALT, compress=True)
     return {"token": token, "title": title, "lines": lines}
 
@@ -643,36 +718,49 @@ Schema — Model: field:type, fk->Model, reverse<-Model, m2m*Model:
 """
 
 
-def _system(user):
+EMPLOYEE_NOTE = (" They are an employee: they can read every client with its policies, claims and external "
+                 "policies, but only their OWN sales, renewals, leads, tasks, calls, targets, points and "
+                 "notifications — the tools apply this. Links are followed forward only (Sale client__name "
+                 "works; Client sales__… is refused: query Sale). If a tool refuses, say it is outside what "
+                 "they can see. Salaries are not readable.")
+
+
+def _system(user, scope):
     today = timezone.localdate()
+    who = f"Today is {today:%A %d %b %Y}. Asking: {user.get_full_name() or user.username}."
+    if scope.limited:
+        who += EMPLOYEE_NOTE
+    elif scope.hidden != HIDDEN_FIELDS:
+        who += " Salaries are not readable for them."
     return [
-        # Same bytes for every admin, every day: cached once, read by all.
-        {"type": "text", "text": SYSTEM + schema_text(), "cache_control": {"type": "ephemeral"}},
-        {"type": "text", "text": f"Today is {today:%A %d %b %Y}. Asking: {user.get_full_name() or user.username}."},
+        # Same bytes for everyone of a role, every day: cached once, read by all.
+        {"type": "text", "text": SYSTEM + schema_text(scope), "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": who},
     ]
 
 
-def _run_tool(name, args, nav, user, drafts):
+def _run_tool(name, args, nav, user, drafts, scope):
     if name == "search":
         return tool_search(str(args.get("text", "")), nav, user)
     if name == "client_overview":
-        return tool_client_overview(int(args["client_id"]))
+        return tool_client_overview(int(args["client_id"]), scope)
     if name == "query":
-        return tool_query(**{k: v for k, v in args.items() if k in (
+        return tool_query(scope=scope, **{k: v for k, v in args.items() if k in (
             "model", "filters", "exclude", "fields", "order_by", "limit", "aggregate", "group_by")})
     if name == "find_page":
         return tool_find_page(str(args.get("text", "")), nav)
     if name in PROPOSALS:
-        card = draft(name, args, user)
+        card = draft(name, args, user, scope)
         drafts.append(card)
         return {"drafted": True, "card": card["lines"],
                 "note": "Shown to the user with a Confirm button. Not saved until they tap it."}
     raise ToolError(f"unknown tool {name!r}")
 
 
-def _result_block(block, nav, user, drafts):
+def _result_block(block, nav, user, drafts, scope):
     try:
-        out = json.dumps(_run_tool(block.name, block.input or {}, nav, user, drafts), default=str, ensure_ascii=False)
+        out = json.dumps(_run_tool(block.name, block.input or {}, nav, user, drafts, scope),
+                         default=str, ensure_ascii=False)
         if len(out) > RESULT_CHARS:
             out = out[:RESULT_CHARS] + ' …[cut: result too long — narrow the query or ask for fewer fields]'
         return {"type": "tool_result", "tool_use_id": block.id, "content": out}
@@ -696,7 +784,8 @@ def ask(history, user, nav, client=None):
         client = anthropic.Anthropic(timeout=60, max_retries=1)
 
     messages = [{"role": t["role"], "content": t["text"]} for t in history]
-    system, used, drafts = _system(user), [], []
+    scope = Scope(user)
+    system, used, drafts = _system(user, scope), [], []
     for _ in range(MAX_STEPS):
         resp = client.messages.create(
             model=MODEL,
@@ -714,5 +803,5 @@ def ask(history, user, nav, client=None):
         if resp.stop_reason != "tool_use" or not calls:
             return _text(resp.content) or "I couldn't find an answer to that.", used, drafts
         used += [b.name for b in calls]
-        messages.append({"role": "user", "content": [_result_block(b, nav, user, drafts) for b in calls]})
+        messages.append({"role": "user", "content": [_result_block(b, nav, user, drafts, scope) for b in calls]})
     return "That needed more lookups than I'm allowed in one go — try a narrower question.", used, drafts

@@ -1,10 +1,11 @@
-"""Thunder search (navbar Ctrl K palette) and Thunder AI (admin chat).
+"""Thunder search (navbar Ctrl K palette) and Thunder AI (the chat).
 
 Pins: the page registry matches typos/synonyms and honours the menu's gates;
 record search is scoped like the list screens; the AI's tools are read-only
 and never reach a password hash or push token; the tool loop feeds results
-back and audits every question; the bot is admin-only and degrades to a
-message when ANTHROPIC_API_KEY is unset. The Claude client is faked.
+back and audits every question; everyone can ask, but an employee reads only
+what their own screens show and nobody but an admin reads a salary
+(ScopeTests); it degrades to a message when ANTHROPIC_API_KEY is unset. The Claude client is faked.
 
 Run: .venv/bin/python manage.py test clients.test.test_thunder
 """
@@ -16,7 +17,8 @@ from django.contrib.auth.models import User
 from django.test import Client as TestClient, TestCase
 from django.urls import reverse
 
-from clients.models import AuditLog, Client, Employee, InsurancePolicy, Lead, LeadRemark, Task, TaskComment
+from clients.models import (AuditLog, Client, Employee, InsurancePolicy, Lead, LeadRemark, Product, Sale, Task,
+                            TaskComment)
 from clients.services import assistant, thunder
 
 ADMIN_NAV = {"is_admin": True, "dashboard_admin": True, "can_approve": True, "can_incentives": True,
@@ -185,22 +187,23 @@ class AskTests(TestCase):
         result = create.call_args_list[1].kwargs["messages"][2]["content"][0]
         self.assertTrue(result["is_error"])
 
-    def test_admin_only_audited_and_unconfigured_is_a_message(self):
-        self.assertEqual(self._post(self.emp.user, [{"role": "user", "text": "hi"}]).status_code, 403)
+    def test_everyone_asks_audited_and_unconfigured_is_a_message(self):
         with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": ""}):
-            r = self._post(self.admin.user, [{"role": "user", "text": "Drive link for Meera"}])
-        self.assertTrue(r.json()["ok"])
-        self.assertIn("isn't set up", r.json()["reply"])
-        self.assertTrue(AuditLog.objects.filter(action="assistant.ask", summary="Drive link for Meera").exists())
+            for user in (self.admin.user, self.emp.user):
+                r = self._post(user, [{"role": "user", "text": "Drive link for Meera"}])
+                self.assertTrue(r.json()["ok"])
+                self.assertIn("isn't set up", r.json()["reply"])
+        self.assertEqual(AuditLog.objects.filter(action="assistant.ask", summary="Drive link for Meera").count(), 2)
 
     def test_the_app_door_is_the_same_view(self):
-        for name in ("clients:thunder_ask", "clients:app_thunder_ask"):
-            c = TestClient()
-            c.force_login(self.emp.user)
-            r = c.post(reverse(name), json.dumps({"messages": [{"role": "user", "text": "hi"}]}),
-                       content_type="application/json")
-            self.assertEqual(r.status_code, 403, name)
-            self.assertIn("error", r.json())  # the app shows this sentence, not "session expired"
+        with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": ""}):
+            for name in ("clients:thunder_ask", "clients:app_thunder_ask"):
+                c = TestClient()
+                c.force_login(self.emp.user)
+                r = c.post(reverse(name), json.dumps({"messages": [{"role": "user", "text": "hi"}]}),
+                           content_type="application/json")
+                self.assertEqual(r.status_code, 200, name)
+                self.assertIn("isn't set up", r.json()["reply"])
 
     def test_history_must_end_on_a_question(self):
         r = self._post(self.admin.user, [{"role": "assistant", "text": "hello"}])
@@ -246,7 +249,7 @@ class ChangeTests(TestCase):
                                self.admin.user)
         self.assertEqual(self._confirm(self.other_admin.user, card["token"]).status_code, 400)
         self.assertEqual(self._confirm(self.admin.user, card["token"] + "x").status_code, 400)
-        self.assertEqual(self._confirm(self.emp.user, card["token"]).status_code, 403)
+        self.assertEqual(self._confirm(self.emp.user, card["token"]).status_code, 400)
         self.assertFalse(LeadRemark.objects.filter(lead=self.lead).exists())
         self.assertEqual(self._confirm(self.admin.user, card["token"]).status_code, 200)
         self.assertTrue(LeadRemark.objects.filter(lead=self.lead, text="Wants a term plan").exists())
@@ -296,13 +299,94 @@ class ChangeTests(TestCase):
 
 
 class ShellTests(TestCase):
-    def test_everyone_gets_the_palette_only_admins_get_the_ai(self):
+    def test_everyone_gets_the_palette_and_the_ai(self):
         admin, emp = _employee("sh_admin", role="admin"), _employee("sh_emp")
         c = TestClient()
         c.force_login(emp.user)
         html = c.get(reverse("clients:employee_dashboard")).content.decode()
         self.assertIn('id="thunder"', html)
-        self.assertNotIn('id="thunderAi"', html)
+        self.assertIn('id="thunderAi"', html)
         c.force_login(admin.user)
         html = c.get(reverse("clients:admin_dashboard")).content.decode()
         self.assertIn('id="thunderAi"', html)
+
+
+class ScopeTests(TestCase):
+    """Everyone can ask; each person reads what their own screens show, and only admins read salaries."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = _employee("sc_admin", role="admin")
+        cls.mgr = _employee("sc_mgr", role="manager")
+        cls.me = _employee("sc_me", first="Ravi")
+        cls.other = _employee("sc_other", first="Sana")
+        Employee.objects.filter(pk=cls.other.pk).update(salary=55000)
+        cls.mine = Client.objects.create(name="Asha Rao", mapped_to=cls.me)
+        cls.theirs = Client.objects.create(name="Vikram Shah", mapped_to=cls.other)
+        product = Product.objects.create(name="Term Plan", code="TERM_SC")
+        for emp, client, amount in ((cls.me, cls.mine, 1000), (cls.other, cls.theirs, 9000)):
+            Sale.objects.create(client=client, employee=emp, product_ref=product, product="Term Plan",
+                                amount=amount, date="2026-11-01", status="approved")
+        cls.my_lead = Lead.objects.create(customer_name="My Lead", assigned_to=cls.me)
+        cls.their_lead = Lead.objects.create(customer_name="Their Lead", assigned_to=cls.other)
+        cls.their_task = Task.objects.create(title="Their task", client=cls.mine, assigned_to=cls.other,
+                                             created_by=cls.other.user)
+        cls.my_task = Task.objects.create(title="My task", client=cls.mine, assigned_to=cls.me,
+                                          created_by=cls.admin.user)
+
+    def q(self, user, model, **kw):
+        return assistant.tool_query(model, scope=assistant.Scope(user), **kw)
+
+    def test_an_employee_reads_only_their_own_rows(self):
+        me = self.me.user
+        self.assertEqual(self.q(me, "Sale", aggregate={"t": "sum:amount"})["aggregate"]["t"], 1000)
+        self.assertEqual([r["customer_name"] for r in self.q(me, "Lead", fields=["customer_name"])["rows"]],
+                         ["My Lead"])
+        self.assertEqual([r["title"] for r in self.q(me, "Task", fields=["title"])["rows"]], ["My task"])
+        self.assertEqual(self.q(me, "Client")["count"], 2)  # every client, as on the profile
+        self.assertEqual(self.q(self.admin.user, "Sale", aggregate={"t": "sum:amount"})["aggregate"]["t"], 10000)
+
+    def test_an_employee_cannot_reach_other_rows_through_a_link(self):
+        me = self.me.user
+        for model, kw in [
+            ("Client", {"aggregate": {"t": "sum:sales__amount"}}),        # back through a link: firm total
+            ("Client", {"filters": {"sales__amount__gt": 0}}),
+            ("Employee", {"group_by": ["first_name"], "aggregate": {"t": "sum:sales__points"}}),
+            ("InsurancePolicy", {"fields": ["source_sale__points"]}),       # open -> someone's sale
+            ("AuditLog", {}), ("Expense", {}), ("ProductMarginSlab", {}),  # not theirs at all
+        ]:
+            with self.assertRaises(assistant.ToolError, msg=(model, kw)):
+                self.q(me, model, **kw)
+        # forward from their own rows still works
+        self.assertEqual(self.q(me, "Sale", fields=["client__name"])["rows"][0]["client__name"], "Asha Rao")
+
+    def test_salary_is_admin_only(self):
+        for user in (self.me.user, self.mgr.user):
+            for kw in ({"fields": ["salary"]}, {"aggregate": {"t": "sum:salary"}}, {"filters": {"salary__gt": 0}}):
+                with self.assertRaises(assistant.ToolError):
+                    self.q(user, "Employee", **kw)
+            with self.assertRaises(assistant.ToolError):
+                self.q(user, "Sale", fields=["employee__salary"])
+            self.assertNotIn("salary", self.q(user, "Employee")["rows"][0])
+            self.assertNotIn("salary:", assistant.schema_text(assistant.Scope(user)))
+        self.assertEqual(self.q(self.mgr.user, "Sale", aggregate={"t": "sum:amount"})["aggregate"]["t"], 10000)
+        self.assertEqual(self.q(self.admin.user, "Employee", filters={"pk": self.other.pk},
+                                fields=["salary"])["rows"][0]["salary"], 55000)
+
+    def test_overview_and_drafts_are_scoped(self):
+        o = assistant.tool_client_overview(self.mine.id, assistant.Scope(self.me.user))
+        self.assertEqual([t["title"] for t in o["open_tasks"]], ["My task"])
+        self.assertEqual(len(o["portfolio_from_approved_sales"]), 1)  # the profile is open to all
+        for name, args in [("propose_lead_remark", {"lead_id": self.their_lead.id, "text": "x"}),
+                           ("propose_task_update", {"task_id": self.their_task.id, "comment": "x"})]:
+            with self.assertRaises(assistant.ToolError, msg=name):
+                assistant.draft(name, args, self.me.user)
+        assistant.draft("propose_lead_remark", {"lead_id": self.my_lead.id, "text": "ok"}, self.me.user)
+        card = assistant.draft("propose_task", {"title": "For Sana", "assignee_ids": [self.other.id]}, self.me.user)
+        c = TestClient()
+        c.force_login(self.me.user)
+        r = c.post(reverse("clients:thunder_act"), json.dumps({"token": card["token"]}),
+                   content_type="application/json")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(Task.objects.filter(title="For Sana", assigned_to=self.other,
+                                            created_by=self.me.user).exists())

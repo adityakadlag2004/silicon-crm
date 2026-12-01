@@ -519,7 +519,7 @@ class ShellActivity : ComponentActivity() {
                     // Menu only: on Add Sale and Calls it would sit on top of
                     // the screen's own buttons.
                     floatingActionButton = {
-                        if (bo.kadlaginvestment.crm.ui.Session.isAdmin && overlay == null && (selected == 0 || selected == 4)) {
+                        if (overlay == null && (selected == 0 || selected == 4)) {
                             androidx.compose.material3.FloatingActionButton(
                                 onClick = { overlay = "ai" },
                                 containerColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,

@@ -1154,7 +1154,7 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   (status / comment / due date), lead follow-up, lead remark, lead stage
   move. A draft is validated against the database and shown as a card built
   from database values, not the model's words. It is sealed in a signed
-  token (`django.core.signing`): one admin, one hour, one use, the last via
+  token (`django.core.signing`): one person, one hour, one use, the last via
   `cache.add`. `thunder_act` (and `/api/app/thunder/act/`) saves it through
   the shared services, so rings, notifications and history all happen; each
   save is an `assistant.act` AuditLog row. Nothing else is writable. Sales,
@@ -1163,9 +1163,23 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   `services.tasks.create_task` and `add_comment`, called by the web view,
   the app API and the bot. The web and app each carried a copy until
   2026-11-30.
-- **Admin-only**, because it reads everything, salaries included. Widening it
-  means scoping `query` per role first. Throttled to 20 questions a minute,
-  and every question is an `assistant.ask` AuditLog row.
+- **Everyone can ask; each person reads what their own screens show**
+  (`assistant.Scope`, owner's call 2026-12-01). Admins read everything;
+  managers everything but `SECRET_FIELDS` (salary); an employee reads
+  `OPEN_MODELS` in full (every client and what hangs off one — the profile is
+  open to all — plus catalog and directory), their own rows of the tables in
+  `_own_rows` (sales, renewals, leads, tasks, calls, targets, points — the
+  same rules as their list screens), and **nothing else**: a new model is
+  invisible to employees until it is added to one of the two.
+- **An employee's lookups only step forward** (child → parent). One step back
+  from an open row (`Client` → `sales__amount`) totals the whole firm, so
+  `_check_path` refuses any reverse relation for them, and refuses stepping
+  into an own-rows table unless every table before it was one too (a
+  comment's task is theirs; a policy's `source_sale` may be a colleague's).
+  The schema in their system prompt omits what they can't read.
+  `client_overview`, the `propose_*` lookups and the drafts honour the same
+  scope. Throttled to 20 questions a minute per person, and every question is
+  an `assistant.ask` AuditLog row.
 - The browser keeps the chat as visible text only (sessionStorage). No
   thinking block from an earlier turn is replayed, so preserved thinking's
   prefix check has nothing to trip on. Inside one turn the loop appends
@@ -1180,8 +1194,8 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   dictates into the box rather than sending, so a misheard name can be fixed,
   and it is hidden where the browser has no recogniser (e.g. the Android
   WebView).
-- **The Android app has it too** (v4.46.0, `ui/ThunderAiScreen.kt`): a gold
-  ✨ button on Home and Menu for admins, plus Menu → Work. It posts to
+- **The Android app has it too** (v4.46.0, `ui/ThunderAiScreen.kt`; for
+  everyone from v4.48.0): a ✨ button on Home and Menu, plus Menu → Work. It posts to
   `/clients/api/app/thunder/ask/`, the same view under the app prefix, so
   limits and auditing match the web. The conversation lives in `ThunderChat`
   (process memory), so following a link and coming back keeps it. Links route

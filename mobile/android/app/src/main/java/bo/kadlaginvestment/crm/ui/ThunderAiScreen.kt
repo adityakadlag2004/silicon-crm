@@ -103,11 +103,11 @@ data class Turn(val role: String, val text: String, val drafts: List<Draft> = em
 
 private val EXAMPLES = listOf(
     "Drive link for ", "Task updates on ", "Create a task for ", "Health renewals due this month",
-    "Who sold the most life insurance this FY?", "Overdue tasks of my team",
+    "My sales this month", "My overdue tasks",
 )
 
 /**
- * Thunder AI — admins ask the CRM in plain words (and by voice). Same backend
+ * Thunder AI — anyone asks the CRM in plain words (and by voice). Same backend
  * as the web chat: /clients/api/app/thunder/ask/ is the web view under the app
  * prefix, so answers, limits and the audit trail are identical.
  */

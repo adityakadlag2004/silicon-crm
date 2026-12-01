@@ -192,7 +192,7 @@
   const outcome = t => (t.actions || []).map(a => `\n[${a.title}: ${
     a.state === 'done' ? 'confirmed — ' + a.result.message : a.state === 'cancelled' ? 'cancelled by the user' : 'not confirmed yet'}]`).join('');
   const EXAMPLES = ['Drive link for a client', 'Task updates on a client', 'Create a task for a client', 'Health renewals due this month',
-                    'Who sold the most life insurance this FY?', 'Overdue tasks of my team'];
+                    'My sales this month', 'My overdue tasks'];
   function paint() {
     logEl.innerHTML = '';
     if (!history.length) {

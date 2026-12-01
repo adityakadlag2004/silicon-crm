@@ -79,7 +79,7 @@ private data class MenuEntry(
 // Grouped, not one flat run of 21 rows in the order the screens happened to
 // ship. Group order is section order on screen; `groupBy` keeps it.
 private val ENTRIES = listOf(
-    MenuEntry(Icons.Filled.AutoAwesome, "Thunder AI (ask anything)", "Work", native = "ai", adminOnly = true),
+    MenuEntry(Icons.Filled.AutoAwesome, "Thunder AI (ask anything)", "Work", native = "ai"),
     MenuEntry(Icons.Filled.People, "Clients", "Work", native = "clients"),
     MenuEntry(Icons.Filled.FilterAlt, "Lead Pipeline", "Work", native = "leads"),
     MenuEntry(Icons.Filled.Receipt, "All Sales", "Work", native = "sales"),

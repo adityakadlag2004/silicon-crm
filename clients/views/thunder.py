@@ -7,7 +7,6 @@ from django.views.decorators.http import require_POST
 
 from .. import context_processors
 from ..models import AuditLog
-from ..permissions import admin_required
 from ..services import assistant, thunder
 from .helpers import throttle_view
 
@@ -23,7 +22,7 @@ def thunder_search(request):
                          "records": thunder.search_records(q, request.user, nav)})
 
 
-@admin_required  # the bot reads every table — salaries and every employee's book included
+@login_required  # everyone; assistant.Scope limits each person to what their own screens show
 @require_POST
 @throttle_view(max_requests=20, window_seconds=60, key_prefix="thunder.ask", json_response=True)
 def thunder_ask(request):
@@ -50,7 +49,7 @@ def thunder_ask(request):
     return JsonResponse({"ok": True, "reply": reply, "actions": drafts})
 
 
-@admin_required
+@login_required
 @require_POST
 @throttle_view(max_requests=30, window_seconds=60, key_prefix="thunder.act", json_response=True)
 def thunder_act(request):
