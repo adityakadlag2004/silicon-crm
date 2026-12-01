@@ -23,7 +23,7 @@
 
   <div class="ki-grid-2">
     {% for c in campaign_challenges %}
-    <div class="challenge-card {% if c.benefit_type == 'target' and c.top_reached %}challenge-maxed{% endif %}">
+    <div class="challenge-card {% if c.benefit_type != 'unit' and c.top_reached %}challenge-maxed{% endif %}">
       <!-- Header row -->
       <div class="challenge-top">
         <div>
@@ -45,6 +45,26 @@
         </div>
         <div class="challenge-meta">
           <span><i class="bi bi-cash-stack"></i> ₹{{ c.cumulative|floatformat:0 }} sold this campaign</span>
+          {% if c.pending_points %}<span class="challenge-pending">+{{ c.pending_points|floatformat:0 }} pending</span>{% endif %}
+        </div>
+      {% elif c.benefit_type == 'rate' %}
+        <!-- ₹-per-point slab challenge: the slab reached pays on every point -->
+        {% if c.top_reached %}
+          <div class="challenge-boost-badge challenge-trophy">🏆 Top slab — ₹{{ c.rate|floatformat:"-2" }} on every point!</div>
+        {% else %}
+          <div class="challenge-boost-badge">🎁 {{ c.points_to_next|floatformat:0 }} more pts → ₹{{ c.next_rate|floatformat:"-2" }} on every point</div>
+        {% endif %}
+        <div class="challenge-progress-wrap">
+          <div class="challenge-progress-bar">
+            <div class="challenge-progress-fill" style="width:{{ c.progress|floatformat:0 }}%;"></div>
+          </div>
+          <div class="challenge-progress-labels">
+            <span>{{ c.campaign_points|floatformat:0 }} pts · ₹{{ c.rate|floatformat:"-2" }}/pt</span>
+            {% if not c.top_reached %}<span>Next: {{ c.next_threshold|floatformat:0 }} pts</span>{% else %}<span>Maxed out</span>{% endif %}
+          </div>
+        </div>
+        <div class="challenge-meta">
+          <span><i class="bi bi-cash-stack"></i> ₹{{ c.cumulative|floatformat:0 }} sold · ₹{{ c.earned_points|floatformat:0 }} earned</span>
           {% if c.pending_points %}<span class="challenge-pending">+{{ c.pending_points|floatformat:0 }} pending</span>{% endif %}
         </div>
       {% else %}

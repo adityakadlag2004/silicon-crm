@@ -74,11 +74,12 @@
           <select class="form-select form-select-sm" id="cp-benefit-{{ cp.id }}" onchange="changeBenefitType({{ cp.id }})" aria-label="Benefit Type">
             <option value="unit" {% if cp.benefit_type == "unit" %}selected{% endif %}>Custom points per unit</option>
             <option value="target" {% if cp.benefit_type == "target" %}selected{% endif %}>One-time target payout</option>
+            <option value="rate" {% if cp.benefit_type == "rate" %}selected{% endif %}>Points with ₹-per-point slabs</option>
           </select>
         </div>
 
         <!-- Unit config -->
-        <div class="row g-2 mb-2 cp-unit-config" id="cp-unit-{{ cp.id }}" style="{% if cp.benefit_type != "unit" %}display:none;{% endif %}">
+        <div class="row g-2 mb-2 cp-unit-config" id="cp-unit-{{ cp.id }}" style="{% if cp.benefit_type == "target" %}display:none;{% endif %}">
           <div class="col-6">
             <label class="form-label" style="font-size:.78rem;font-weight:600;">Unit Amount (₹)</label>
             <input type="number" step="0.01" class="form-control form-control-sm" id="cp-unitamt-{{ cp.id }}" value="{{ cp.unit_amount|default_if_none:'' }}" onchange="saveProductField({{ cp.id }})" aria-label="Unit Amount (₹)">
@@ -90,9 +91,9 @@
         </div>
 
         <!-- Target (slabs) config -->
-        <div class="cp-target-config" id="cp-target-{{ cp.id }}" style="{% if cp.benefit_type != "target" %}display:none;{% endif %}">
+        <div class="cp-target-config" id="cp-target-{{ cp.id }}" style="{% if cp.benefit_type == "unit" %}display:none;{% endif %}">
           <div class="d-flex align-items-center justify-content-between mb-1">
-            <span style="font-size:.8rem;font-weight:700;color:var(--ki-dark);"><i class="bi bi-layers me-1"></i>Target Slabs</span>
+            <span style="font-size:.8rem;font-weight:700;color:var(--ki-dark);"><i class="bi bi-layers me-1"></i>Slabs</span>
             <button class="ki-btn ki-btn-primary" style="padding:2px 8px;font-size:.72rem;" onclick="showAddSlabModal({{ cp.id }})">
               <i class="bi bi-plus"></i> Add Slab
             </button>
@@ -102,12 +103,18 @@
             <div class="slab-item d-flex align-items-center justify-content-between" id="slab-{{ slab.id }}" style="padding:6px 10px;background:#fff;border-radius:8px;margin-bottom:5px;">
               <div style="font-size:.85rem;">
                 {% if slab.label %}<span class="badge bg-primary bg-opacity-10 text-primary me-1" style="font-size:.7rem;">{{ slab.label }}</span>{% endif %}
+                {% if cp.benefit_type == "rate" %}
+                <strong style="color:var(--ki-primary);">{{ slab.threshold|floatformat:0 }}+ pts</strong>
+                <i class="bi bi-arrow-right mx-1" style="font-size:.7rem;color:#94a3b8;"></i>
+                <strong style="color:#059669;">₹{{ slab.payout|floatformat:"-2" }} / pt</strong>
+                {% else %}
                 <strong style="color:var(--ki-primary);">₹{{ slab.threshold|floatformat:0 }}</strong>
                 <i class="bi bi-arrow-right mx-1" style="font-size:.7rem;color:#94a3b8;"></i>
                 <strong style="color:#059669;">{{ slab.payout|floatformat:0 }} pts</strong>
+                {% endif %}
               </div>
               <div class="d-flex gap-1">
-                <button class="btn btn-sm" style="padding:2px 6px;font-size:.72rem;color:var(--ki-primary);" onclick="editSlab({{ slab.id }}, {{ slab.threshold }}, {{ slab.payout }}, '{{ slab.label|escapejs }}')" title="Edit"><i class="bi bi-pencil"></i></button>
+                <button class="btn btn-sm" style="padding:2px 6px;font-size:.72rem;color:var(--ki-primary);" onclick="editSlab({{ cp.id }}, {{ slab.id }}, {{ slab.threshold }}, {{ slab.payout }}, '{{ slab.label|escapejs }}')" title="Edit"><i class="bi bi-pencil"></i></button>
                 <button class="btn btn-sm" style="padding:2px 6px;font-size:.72rem;color:#dc2626;" onclick="deleteSlab({{ slab.id }})" title="Delete"><i class="bi bi-trash"></i></button>
               </div>
             </div>
@@ -193,6 +200,7 @@
           <select id="newProductBenefit" class="form-select" onchange="toggleNewProductFields()" aria-label="Benefit Type">
             <option value="unit">Custom points per unit</option>
             <option value="target">One-time target payout (add slabs after)</option>
+            <option value="rate">Points with ₹-per-point slabs (add slabs after)</option>
           </select>
         </div>
         <div class="row g-2" id="newProductUnitFields">
@@ -231,11 +239,11 @@
         </div>
         <div class="row g-2">
           <div class="col-6">
-            <label class="form-label fw-semibold">Threshold (₹)</label>
+            <label class="form-label fw-semibold" id="slabThresholdLabel">Threshold (₹)</label>
             <input type="number" step="0.01" id="slabThreshold" class="form-control" placeholder="e.g. 500000">
           </div>
           <div class="col-6">
-            <label class="form-label fw-semibold">Payout (Points)</label>
+            <label class="form-label fw-semibold" id="slabPayoutLabel">Payout (Points)</label>
             <input type="number" step="0.01" id="slabPayout" class="form-control" placeholder="e.g. 5000">
           </div>
         </div>
@@ -382,8 +390,8 @@ function deleteCampaign(id, name) {
 
 /* ── Product CRUD ── */
 function toggleNewProductFields() {
-  const isUnit = document.getElementById('newProductBenefit').value === 'unit';
-  document.getElementById('newProductUnitFields').style.display = isUnit ? '' : 'none';
+  const usesUnit = document.getElementById('newProductBenefit').value !== 'target';
+  document.getElementById('newProductUnitFields').style.display = usesUnit ? '' : 'none';
 }
 
 function showAddProductModal(campaignId) {
@@ -402,7 +410,7 @@ async function submitProduct() {
   const benefit_type = document.getElementById('newProductBenefit').value;
   if (!productId) { showToast('Please select a product.', false); return; }
   const payload = { product_id: productId, benefit_type };
-  if (benefit_type === 'unit') {
+  if (benefit_type !== 'target') {
     payload.unit_amount = document.getElementById('newProductUnit').value;
     payload.points_per_unit = document.getElementById('newProductPPU').value;
   }
@@ -416,15 +424,15 @@ async function submitProduct() {
 
 function changeBenefitType(cpId) {
   const benefit = document.getElementById(`cp-benefit-${cpId}`).value;
-  document.getElementById(`cp-unit-${cpId}`).style.display = benefit === 'unit' ? '' : 'none';
-  document.getElementById(`cp-target-${cpId}`).style.display = benefit === 'target' ? '' : 'none';
+  document.getElementById(`cp-unit-${cpId}`).style.display = benefit === 'target' ? 'none' : '';
+  document.getElementById(`cp-target-${cpId}`).style.display = benefit === 'unit' ? 'none' : '';
   saveProductField(cpId);
 }
 
 async function saveProductField(cpId) {
   const benefit = document.getElementById(`cp-benefit-${cpId}`).value;
   const payload = { benefit_type: benefit };
-  if (benefit === 'unit') {
+  if (benefit !== 'target') {
     payload.unit_amount = document.getElementById(`cp-unitamt-${cpId}`).value;
     payload.points_per_unit = document.getElementById(`cp-ppu-${cpId}`).value;
   }
@@ -449,7 +457,14 @@ function deleteProduct(cpId, name) {
 }
 
 /* ── Slab CRUD ── */
+function setSlabLabels(cpId) {
+  const isRate = document.getElementById(`cp-benefit-${cpId}`).value === 'rate';
+  document.getElementById('slabThresholdLabel').textContent = isRate ? 'From total points' : 'Threshold (₹)';
+  document.getElementById('slabPayoutLabel').textContent = isRate ? '₹ per point' : 'Payout (Points)';
+}
+
 function showAddSlabModal(cpId) {
+  setSlabLabels(cpId);
   document.getElementById('slabModalTitle').innerHTML = '<i class="bi bi-layers me-2" style="color:var(--ki-primary);"></i>Add Slab';
   document.getElementById('slabModalCpId').value = cpId;
   document.getElementById('slabModalSlabId').value = '';
@@ -459,7 +474,8 @@ function showAddSlabModal(cpId) {
   new bootstrap.Modal(document.getElementById('slabModal')).show();
 }
 
-function editSlab(slabId, threshold, payout, label) {
+function editSlab(cpId, slabId, threshold, payout, label) {
+  setSlabLabels(cpId);
   document.getElementById('slabModalTitle').innerHTML = '<i class="bi bi-layers me-2" style="color:var(--ki-primary);"></i>Edit Slab';
   document.getElementById('slabModalCpId').value = '';
   document.getElementById('slabModalSlabId').value = slabId;
@@ -490,7 +506,7 @@ async function submitSlab() {
 }
 
 function deleteSlab(slabId) {
-  document.getElementById('deleteConfirmText').textContent = 'Delete this target slab?';
+  document.getElementById('deleteConfirmText').textContent = 'Delete this slab?';
   const btn = document.getElementById('confirmDeleteBtn');
   btn.onclick = async () => {
     try {

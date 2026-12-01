@@ -201,12 +201,13 @@ def add_campaign_product(request, campaign_id):
             )
 
         benefit_type = data.get("benefit_type") or CampaignProduct.BENEFIT_UNIT
-        if benefit_type not in (CampaignProduct.BENEFIT_UNIT, CampaignProduct.BENEFIT_TARGET):
+        if benefit_type not in dict(CampaignProduct.BENEFIT_CHOICES):
             return JsonResponse({"error": "Invalid benefit type."}, status=400)
 
-        unit_amount = _dec(data.get("unit_amount")) if benefit_type == CampaignProduct.BENEFIT_UNIT else None
-        points_per_unit = _dec(data.get("points_per_unit")) if benefit_type == CampaignProduct.BENEFIT_UNIT else None
-        if benefit_type == CampaignProduct.BENEFIT_UNIT and (not unit_amount or unit_amount <= 0):
+        uses_unit = benefit_type != CampaignProduct.BENEFIT_TARGET
+        unit_amount = _dec(data.get("unit_amount")) if uses_unit else None
+        points_per_unit = _dec(data.get("points_per_unit")) if uses_unit else None
+        if uses_unit and (not unit_amount or unit_amount <= 0):
             return JsonResponse({"error": "Unit amount must be positive."}, status=400)
 
         cp = CampaignProduct.objects.create(
@@ -242,14 +243,14 @@ def update_campaign_product(request, product_id):
         data = json.loads(request.body)
         if "benefit_type" in data:
             benefit_type = data["benefit_type"]
-            if benefit_type not in (CampaignProduct.BENEFIT_UNIT, CampaignProduct.BENEFIT_TARGET):
+            if benefit_type not in dict(CampaignProduct.BENEFIT_CHOICES):
                 return JsonResponse({"error": "Invalid benefit type."}, status=400)
             cp.benefit_type = benefit_type
         if "unit_amount" in data:
             cp.unit_amount = _dec(data["unit_amount"])
         if "points_per_unit" in data:
             cp.points_per_unit = _dec(data["points_per_unit"])
-        if cp.benefit_type == CampaignProduct.BENEFIT_UNIT and (not cp.unit_amount or cp.unit_amount <= 0):
+        if cp.benefit_type != CampaignProduct.BENEFIT_TARGET and (not cp.unit_amount or cp.unit_amount <= 0):
             return JsonResponse({"error": "Unit amount must be positive."}, status=400)
         cp.save()
         return JsonResponse({"success": True, "message": f"{cp.product_ref.name} updated."})
@@ -282,10 +283,10 @@ def add_campaign_slab(request, product_id):
         payout = _dec(data.get("payout"))
         label = (data.get("label") or "").strip()
 
-        if not threshold or not payout or threshold <= 0 or payout <= 0:
-            return JsonResponse({"error": "Threshold and payout must be positive."}, status=400)
+        if threshold is None or threshold < 0 or not payout or payout <= 0:
+            return JsonResponse({"error": "Threshold can't be negative and payout must be positive."}, status=400)
         if CampaignSlab.objects.filter(campaign_product=cp, threshold=threshold).exists():
-            return JsonResponse({"error": f"Slab at ₹{threshold} already exists."}, status=400)
+            return JsonResponse({"error": f"A slab at {threshold} already exists."}, status=400)
 
         slab = CampaignSlab.objects.create(
             campaign_product=cp, threshold=threshold, payout=payout, label=label
@@ -314,8 +315,8 @@ def update_campaign_slab(request, slab_id):
         data = json.loads(request.body)
         if "threshold" in data:
             threshold = _dec(data["threshold"])
-            if not threshold or threshold <= 0:
-                return JsonResponse({"error": "Threshold must be positive."}, status=400)
+            if threshold is None or threshold < 0:
+                return JsonResponse({"error": "Threshold can't be negative."}, status=400)
             slab.threshold = threshold
         if "payout" in data:
             payout = _dec(data["payout"])

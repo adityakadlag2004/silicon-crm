@@ -1044,6 +1044,21 @@ def employee_dashboard(request):
             if cp.benefit_type == CampaignProduct.BENEFIT_UNIT:
                 challenge["unit_amount"] = cp.unit_amount or Decimal("0")
                 challenge["points_per_unit"] = cp.points_per_unit or Decimal("0")
+            elif cp.benefit_type == CampaignProduct.BENEFIT_RATE:
+                unit = cp.unit_amount or Decimal("0")
+                pts = cumulative / unit * (cp.points_per_unit or Decimal("0")) if unit > 0 else Decimal("0")
+                slabs = sorted(cp.slabs.all(), key=lambda s: s.threshold)
+                rate = next((s.payout for s in reversed(slabs) if pts >= s.threshold), Decimal("0"))
+                nxt = next((s for s in slabs if pts < s.threshold), None)
+                challenge.update({
+                    "campaign_points": pts,
+                    "rate": rate,
+                    "next_threshold": nxt.threshold if nxt else None,
+                    "next_rate": nxt.payout if nxt else None,
+                    "points_to_next": nxt.threshold - pts if nxt else Decimal("0"),
+                    "progress": min(pts / nxt.threshold * 100, Decimal("100")) if nxt else Decimal("100"),
+                    "top_reached": nxt is None,
+                })
             else:
                 slabs = sorted(cp.slabs.all(), key=lambda s: s.threshold)
                 current_payout = Decimal("0")

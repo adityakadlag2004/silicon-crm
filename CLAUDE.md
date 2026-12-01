@@ -638,6 +638,14 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   points, and a what-if. It must never print firm margin/commission figures or
   raw percentages — `services.incentives.explain()` renders everything in
   points. `/clients/incentives/` is the admin structure page.
+- **Campaigns** (`/clients/campaigns/manage/`) replace the rule for their
+  window. Three benefits: points per unit, one-time target payout, and
+  **points with ₹-per-point slabs** (`BENEFIT_RATE`, migration 0147): the
+  amount becomes points at unit/points-per-unit, and the employee's *total*
+  campaign points pick the ₹/point paid on **every** point (slab threshold =
+  points, payout = ₹/pt). Settled by the same window delta as the target
+  payout. Not on the app's campaign builder yet (it shows rate as "target").
+  `clients.test.test_campaign_rate` pins it.
 
 ## Monthly celebration (Business Report)
 

@@ -325,7 +325,7 @@ class Sale(models.Model):
                 self.incentive_amount = Decimal("0.00")
             return
 
-        # One-time target payout: slab-delta over the campaign window.
+        # Target payout / ₹-per-point slabs: slab-delta over the campaign window.
         slab_qs = CampaignSlab.objects.filter(campaign_product=cp).order_by("-threshold")
         if not slab_qs.exists():
             self.points = Decimal("0.000")
@@ -349,11 +349,14 @@ class Sale(models.Model):
             qs = qs.exclude(pk=self.pk)
         cumulative_amount = (qs.aggregate(total=Sum("amount"))["total"] or Decimal("0")) + premium
 
-        payout = Decimal("0.00")
-        for slab in slab_qs:
-            if cumulative_amount >= slab.threshold:
-                payout = slab.payout
-                break
+        if cp.benefit_type == cp.BENEFIT_RATE:
+            # The window's total points pick the ₹/point, paid on every point.
+            unit = cp.unit_amount or Decimal("0")
+            total_points = (cumulative_amount / unit * (cp.points_per_unit or Decimal("0"))) if unit > 0 else Decimal("0")
+            rate = next((s.payout for s in slab_qs if total_points >= s.threshold), Decimal("0"))
+            payout = total_points * rate
+        else:
+            payout = next((s.payout for s in slab_qs if cumulative_amount >= s.threshold), Decimal("0.00"))
 
         already_awarded = qs.aggregate(total=Sum("points"))["total"] or Decimal("0.00")
         delta = payout - already_awarded
