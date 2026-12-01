@@ -49,7 +49,7 @@ from django.utils import timezone
 
 log = logging.getLogger(__name__)
 
-MODEL = "claude-sonnet-5-5"  # owner's choice 2026-11-30: half Opus's price, enough for lookups
+MODEL = "claude-haiku-5-5"  # owner's choice 2026-12-01: ~20x cheaper than Sonnet 5.5
 MAX_STEPS = 8          # tool round-trips per question
 ROW_LIMIT = 50
 RESULT_CHARS = 40_000  # one tool result, serialised
@@ -698,7 +698,7 @@ def ask(history, user, nav, client=None):
     messages = [{"role": t["role"], "content": t["text"]} for t in history]
     system, used, drafts = _system(user), [], []
     for _ in range(MAX_STEPS):
-        resp = client.beta.messages.create(
+        resp = client.messages.create(
             model=MODEL,
             max_tokens=16000,
             system=system,
@@ -706,8 +706,6 @@ def ask(history, user, nav, client=None):
             messages=messages,
             output_config={"effort": "low"},  # lookups, not reasoning; keeps the answer inside the request
             cache_control={"type": "ephemeral"},
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
         )
         if resp.stop_reason == "refusal":
             return "I can't help with that one.", used, drafts
