@@ -178,28 +178,40 @@ def app_dashboard(request):
             "justified": salary > 0 and earned >= salary,
         }
 
-        # Live campaigns the employee can earn extra on
-        from ..models import Campaign, CampaignProduct
-        camps = Campaign.objects.filter(
-            is_active=True, start_date__lte=today, end_date__gte=today,
-        ).prefetch_related("products__product_ref")
-        active_campaigns = []
-        for c in camps:
-            products = []
-            for cp in c.products.all():
-                products.append({
-                    "product": cp.product_ref.name if cp.product_ref_id else "",
-                    "benefit_type": cp.benefit_type,
-                    "unit_amount": _money(cp.unit_amount),
-                    "points_per_unit": float(cp.points_per_unit or 0),
-                })
-            if products:
-                active_campaigns.append({
-                    "name": c.name,
-                    "ends": c.end_date.strftime("%d %b"),
-                    "products": products,
-                })
-        data["active_campaigns"] = active_campaigns
+        # Live campaigns the employee can earn extra on — the same rows, slabs
+        # and progress as the web dashboard's challenge cards.
+        from ..services.campaigns import live_challenges
+        camps = {}
+        for ch in live_challenges(emp, today):
+            camp = camps.setdefault(ch["campaign_id"], {
+                "name": ch["campaign"],
+                "ends": ch["end_date"].strftime("%d %b"),
+                "days_left": ch["days_left"],
+                "description": ch["description"],
+                "products": [],
+            })
+            nxt = ch.get("next_threshold")
+            camp["products"].append({
+                "product": ch["product"],
+                "benefit_type": ch["benefit_type"],
+                "unit_amount": _money(ch["unit_amount"]),
+                "points_per_unit": _money(ch["points_per_unit"]),
+                "sold": _money(ch["cumulative"]),
+                "earned": _money(ch["earned_points"]),
+                "pending": _money(ch["pending_points"]),
+                "current_payout": _money(ch.get("current_payout")),
+                "next_threshold": _money(nxt) if nxt is not None else None,
+                "next_payout": _money(ch.get("next_payout")),
+                "amount_to_next": _money(ch.get("amount_to_next")),
+                "progress": _money(ch.get("progress")),
+                "slabs": [
+                    {"label": sl["label"], "from": _money(sl["from"]),
+                     "to": _money(sl["to"]) if sl["to"] is not None else None,
+                     "payout": _money(sl["payout"]), "current": sl["current"]}
+                    for sl in ch["slabs"]
+                ],
+            })
+        data["active_campaigns"] = list(camps.values())
 
     # Business per product CATEGORY, two windows off the same scoped
     # queryset: month-to-date and today. `approved` is already scoped (firm

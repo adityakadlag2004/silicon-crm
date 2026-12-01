@@ -36,8 +36,6 @@ from ..models import (
     Notification,
     ManagerAccessConfig,
     FirmSettings,
-    Campaign,
-    CampaignProduct,
 )
 from ..forms import (
     EmployeeCreateForm,
@@ -1008,85 +1006,9 @@ def employee_dashboard(request):
             for product in products
         ]
 
-    # ── Gamified Campaign Challenges ──
-    # For every campaign currently live, show this employee's progress on each
-    # campaign product: boosted-rate earnings (unit) or slab-target progress.
-    campaign_challenges = []
-    active_campaigns = (
-        Campaign.objects.filter(is_active=True, start_date__lte=today, end_date__gte=today)
-        .prefetch_related("products__slabs", "products__product_ref")
-        .order_by("end_date")
-    )
-    for camp in active_campaigns:
-        days_left = (camp.end_date - today).days
-        for cp in camp.products.all():
-            win_sales = Sale.objects.filter(
-                employee=emp,
-                product_ref=cp.product_ref,
-                date__range=[camp.start_date, camp.end_date],
-            )
-            approved_win = win_sales.filter(status=Sale.STATUS_APPROVED)
-            cumulative = approved_win.aggregate(t=Sum("amount"))["t"] or Decimal("0")
-            earned = approved_win.aggregate(t=Sum("points"))["t"] or Decimal("0")
-            pending_pts = win_sales.filter(status=Sale.STATUS_PENDING).aggregate(t=Sum("points"))["t"] or Decimal("0")
-
-            challenge = {
-                "campaign": camp.name,
-                "end_date": camp.end_date,
-                "days_left": days_left,
-                "product": cp.product_ref.name,
-                "benefit_type": cp.benefit_type,
-                "earned_points": earned,
-                "pending_points": pending_pts,
-                "cumulative": cumulative,
-            }
-
-            if cp.benefit_type == CampaignProduct.BENEFIT_UNIT:
-                challenge["unit_amount"] = cp.unit_amount or Decimal("0")
-                challenge["points_per_unit"] = cp.points_per_unit or Decimal("0")
-            elif cp.benefit_type == CampaignProduct.BENEFIT_RATE:
-                slabs = sorted(cp.slabs.all(), key=lambda s: s.threshold)
-                rate = next((s.payout for s in reversed(slabs) if cumulative >= s.threshold), Decimal("0"))
-                nxt = next((s for s in slabs if cumulative < s.threshold), None)
-                challenge.update({
-                    "unit_amount": cp.unit_amount or Decimal("0"),
-                    "rate": rate,
-                    "next_threshold": nxt.threshold if nxt else None,
-                    "next_rate": nxt.payout if nxt else None,
-                    "amount_to_next": nxt.threshold - cumulative if nxt else Decimal("0"),
-                    "progress": min(cumulative / nxt.threshold * 100, Decimal("100")) if nxt else Decimal("100"),
-                    "top_reached": nxt is None,
-                })
-            else:
-                slabs = sorted(cp.slabs.all(), key=lambda s: s.threshold)
-                current_payout = Decimal("0")
-                next_threshold = None
-                next_payout = None
-                for s in slabs:
-                    if cumulative >= s.threshold:
-                        current_payout = s.payout
-                    else:
-                        next_threshold = s.threshold
-                        next_payout = s.payout
-                        break
-                if next_threshold is not None and next_threshold > 0:
-                    progress = min(cumulative / next_threshold * Decimal("100"), Decimal("100"))
-                    amount_to_next = next_threshold - cumulative
-                    top_reached = False
-                else:
-                    progress = Decimal("100")
-                    amount_to_next = Decimal("0")
-                    top_reached = True
-                challenge.update({
-                    "current_payout": current_payout,
-                    "next_threshold": next_threshold,
-                    "next_payout": next_payout,
-                    "progress": progress,
-                    "amount_to_next": amount_to_next,
-                    "top_reached": top_reached,
-                    "max_payout": slabs[-1].payout if slabs else Decimal("0"),
-                })
-            campaign_challenges.append(challenge)
+    # ── Gamified Campaign Challenges ── (shared with the app home)
+    from ..services.campaigns import live_challenges
+    campaign_challenges = live_challenges(emp, today)
 
     # ── Redesigned personal overview: my day, am-I-on-track by product, trend ──
     from ..models import Task

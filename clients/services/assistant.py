@@ -63,10 +63,12 @@ HIDDEN_FIELDS = {"password", "token", "session_key", "session_data"}
 HIDDEN_MODELS = {"PushDevice", "AppDeviceStatus", "SavedTaskFilter"}
 SECRET_FIELDS = {"salary"}  # admins only (owner's call 2026-12-01)
 # What a plain employee reads in full: every client and what hangs off a
-# client (the profile is open to everyone), plus the catalog and directory.
+# client (the profile is open to everyone), plus the catalog and directory,
+# and the campaigns (their slabs are on every employee's dashboard).
 # Their own rows of the tables in `_own_rows`; nothing else.
 OPEN_MODELS = {"Client", "Family", "InsurancePolicy", "InsuranceClaim", "ClaimActivity", "ClaimDocument",
-               "ExternalPolicy", "TaxHarvest", "Product", "Branch", "TaskCategory", "Employee", "User"}
+               "ExternalPolicy", "TaxHarvest", "Product", "Branch", "TaskCategory", "Employee", "User",
+               "Campaign", "CampaignProduct", "CampaignSlab"}
 AGGREGATES = {"count": Count, "sum": Sum, "avg": Avg, "min": Min, "max": Max}
 
 # Model -> detail page, so every row the bot cites can be linked.
@@ -694,6 +696,13 @@ source_kind/source_id.
 - Leads move Suspect -> Prospect -> Approach -> Negotiation -> Conclusion -> Order (Lead.stage); \
 is_discarded=True means lost.
 - Client.mapped_to is the employee who looks after the client.
+- Campaigns: a Campaign is live when is_active and start_date <= today <= end_date. While live, sales of its \
+products (CampaignProduct.product_ref; a main product covers its sub-products) dated inside the window earn the \
+campaign instead of the regular incentive. CampaignProduct.benefit_type: unit = points_per_unit for every \
+unit_amount sold; target = CampaignSlab.payout points once the employee's approved total in the window reaches \
+threshold (₹); rate = the employee's approved total in the window picks the slab (threshold ₹) and its payout is \
+points per unit_amount, paid on the WHOLE total. To explain one, query CampaignSlab filtered on \
+campaign_product__campaign__id and give each slab's label, ₹ range and payout.
 - Drive: give client.drive_folder_url when set; otherwise give drive_link (it creates the folder on first click).
 
 Making changes (tasks, task updates, lead follow-ups, lead remarks, lead stage moves):
@@ -725,9 +734,25 @@ EMPLOYEE_NOTE = (" They are an employee: they can read every client with its pol
                  "they can see. Salaries are not readable.")
 
 
+def _live_campaigns(today):
+    """One line naming what is live, so 'is there a campaign?' never needs a guess."""
+    from ..models import CampaignProduct
+
+    live = (CampaignProduct.objects.filter(campaign__is_active=True, campaign__start_date__lte=today,
+                                           campaign__end_date__gte=today)
+            .values_list("campaign_id", "campaign__name", "campaign__end_date", "product_ref__name",
+                         "benefit_type"))
+    if not live:
+        return "No campaign is live today."
+    return "Live campaigns today: " + "; ".join(
+        f"{name} (Campaign id {cid}, {product}, benefit {benefit}, ends {end:%d %b %Y})"
+        for cid, name, end, product, benefit in live) + "."
+
+
 def _system(user, scope):
     today = timezone.localdate()
     who = f"Today is {today:%A %d %b %Y}. Asking: {user.get_full_name() or user.username}."
+    who += " " + _live_campaigns(today)
     if scope.limited:
         who += EMPLOYEE_NOTE
     elif scope.hidden != HIDDEN_FIELDS:

@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -576,28 +577,102 @@ private fun EarningsCard(e: JSONObject) {
     }
 }
 
+/** Points read like rupees (1 point = ₹1), so they share the Indian grouping. */
+private fun pts(v: Double): String = rupees(v).removePrefix("₹")
+
 @Composable
 private fun CampaignCard(c: JSONObject) {
+    // Collapsed it is the nudge; tapped it is the whole rulebook and where you stand.
+    var open by rememberSaveable(c.optString("name")) { mutableStateOf(false) }
     Card(
+        modifier = Modifier.fillMaxWidth().clickable(
+            onClickLabel = if (open) "Hide campaign details" else "Show campaign slabs",
+        ) { open = !open },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.fillMaxWidth().padding(rdp(14)), verticalArrangement = Arrangement.spacedBy(rdp(4))) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(c.optString("name"), fontSize = rsp(15), fontWeight = FontWeight.Bold, color = BrandGoldDark)
+                Text(c.optString("name"), fontSize = rsp(15), fontWeight = FontWeight.Bold, color = BrandGoldDark,
+                    modifier = Modifier.weight(1f))
                 Text("ends ${c.optString("ends")}", fontSize = rsp(11), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             val products = c.optJSONArray("products")
             for (i in 0 until (products?.length() ?: 0)) {
-                val p = products!!.getJSONObject(i)
-                val benefit = if (p.optString("benefit_type") == "unit") {
-                    "${"%.1f".format(p.optDouble("points_per_unit", 0.0))} pts per ${rupees(p.optDouble("unit_amount", 0.0))}"
-                } else {
-                    "target payout — hit the slab for a bonus"
-                }
-                Text("• ${p.optString("product")}: $benefit", fontSize = rsp(13))
+                CampaignProductBlock(products!!.getJSONObject(i), open)
             }
+            if (open && c.optString("description").isNotBlank()) {
+                Text(c.optString("description"), fontSize = rsp(12), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                if (open) "Hide details" else "Tap to see all slabs",
+                fontSize = rsp(12), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CampaignProductBlock(p: JSONObject, open: Boolean) {
+    val type = p.optString("benefit_type")
+    val unit = rupees(p.optDouble("unit_amount", 0.0))
+    val slabs = p.optJSONArray("slabs")
+    val n = slabs?.length() ?: 0
+    val benefit = when {
+        type == "unit" -> "${pts(p.optDouble("points_per_unit", 0.0))} pts per $unit"
+        type == "rate" && n > 0 -> "${pts(slabs!!.getJSONObject(0).optDouble("payout"))}–" +
+            "${pts(slabs.getJSONObject(n - 1).optDouble("payout"))} pts per $unit, by your total"
+        else -> "reach a slab for a bonus"
+    }
+    Text("• ${p.optString("product")}: $benefit", fontSize = rsp(13), fontWeight = FontWeight.Medium)
+
+    // Where you stand.
+    val sold = rupees(p.optDouble("sold", 0.0))
+    var line = "You: $sold sold · ${pts(p.optDouble("earned", 0.0))} pts"
+    if (p.optDouble("pending", 0.0) > 0) line += " (+${pts(p.optDouble("pending"))} pending)"
+    Text(line, fontSize = rsp(12), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (type != "unit" && n > 0) {
+        val next = if (p.isNull("next_threshold")) null else p.optDouble("next_threshold")
+        val nudge = when {
+            next == null -> "Top slab reached 🏆"
+            type == "rate" -> "${rupees(p.optDouble("amount_to_next"))} more → ${pts(p.optDouble("next_payout"))} pts per $unit on all of it"
+            else -> "${rupees(p.optDouble("amount_to_next"))} more → unlock ${pts(p.optDouble("next_payout"))} pts"
+        }
+        Text(nudge, fontSize = rsp(12), fontWeight = FontWeight.SemiBold, color = StatusGreen)
+    }
+
+    if (!open || n == 0) return
+    Column(Modifier.fillMaxWidth().padding(top = rdp(4)), verticalArrangement = Arrangement.spacedBy(rdp(2))) {
+        for (i in 0 until n) {
+            val sl = slabs!!.getJSONObject(i)
+            val current = sl.optBoolean("current")
+            val from = rupees(sl.optDouble("from"))
+            val range = when {
+                type != "rate" -> "Reach $from"
+                sl.isNull("to") -> "$from +"
+                else -> "$from – ${rupees(sl.optDouble("to"))}"
+            }
+            val pays = if (type == "rate") "${pts(sl.optDouble("payout"))} pts / $unit" else "${pts(sl.optDouble("payout"))} pts"
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(
+                        if (current) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
+                        RoundedCornerShape(6.dp),
+                    )
+                    .padding(horizontal = rdp(6), vertical = rdp(4)),
+                horizontalArrangement = Arrangement.spacedBy(rdp(8)),
+            ) {
+                val weight = if (current) FontWeight.Bold else FontWeight.Normal
+                Text((sl.optString("label").ifBlank { "Slab ${i + 1}" }) + if (current) " ✓" else "",
+                    fontSize = rsp(12), fontWeight = weight, modifier = Modifier.weight(0.8f))
+                Text(range, fontSize = rsp(12), fontWeight = weight, modifier = Modifier.weight(1.4f))
+                Text(pays, fontSize = rsp(12), fontWeight = weight, modifier = Modifier.weight(1f))
+            }
+        }
+        if (type == "rate") {
+            Text("The slab you reach pays on your whole total, not just the part above it.",
+                fontSize = rsp(11), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

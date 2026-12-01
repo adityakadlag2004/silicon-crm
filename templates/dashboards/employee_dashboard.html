@@ -50,16 +50,16 @@
       {% elif c.benefit_type == 'rate' %}
         <!-- Slab-rate challenge: the slab reached pays on the whole total -->
         {% if c.top_reached %}
-          <div class="challenge-boost-badge challenge-trophy">🏆 Top slab — {{ c.rate|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }} on all of it!</div>
+          <div class="challenge-boost-badge challenge-trophy">🏆 Top slab — {{ c.current_payout|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }} on all of it!</div>
         {% else %}
-          <div class="challenge-boost-badge">🎁 ₹{{ c.amount_to_next|inr }} more → {{ c.next_rate|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }} on all of it</div>
+          <div class="challenge-boost-badge">🎁 ₹{{ c.amount_to_next|inr }} more → {{ c.next_payout|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }} on all of it</div>
         {% endif %}
         <div class="challenge-progress-wrap">
           <div class="challenge-progress-bar">
             <div class="challenge-progress-fill" style="width:{{ c.progress|floatformat:0 }}%;"></div>
           </div>
           <div class="challenge-progress-labels">
-            <span>₹{{ c.cumulative|inr }} · {{ c.rate|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }}</span>
+            <span>₹{{ c.cumulative|inr }} · {{ c.current_payout|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }}</span>
             {% if not c.top_reached %}<span>Next: ₹{{ c.next_threshold|inr }}</span>{% else %}<span>Maxed out</span>{% endif %}
           </div>
         </div>
@@ -88,12 +88,41 @@
           {% if c.pending_points %}<span class="challenge-pending">+{{ c.pending_points|floatformat:0 }} pending</span>{% endif %}
         </div>
       {% endif %}
+      {% if c.slabs or c.description %}
+      <details class="challenge-details">
+        <summary>{% if c.slabs %}See all slabs{% else %}Details{% endif %}</summary>
+        {% if c.description %}<p class="challenge-desc">{{ c.description }}</p>{% endif %}
+        {% if c.slabs %}
+        <div class="ki-table-wrap">
+          <table class="challenge-slabs">
+            <thead><tr><th>Slab</th><th>{% if c.benefit_type == 'rate' %}Your total sold{% else %}Reach{% endif %}</th><th>Pays</th></tr></thead>
+            <tbody>
+            {% for s in c.slabs %}
+              <tr{% if s.current %} class="is-current"{% endif %}>
+                <td>{{ s.label|default:"—" }}{% if s.current %} ✓{% endif %}</td>
+                <td>₹{{ s.from|inr }}{% if c.benefit_type == 'rate' %}{% if s.to is not None %} – ₹{{ s.to|inr }}{% else %}+{% endif %}{% endif %}</td>
+                <td>{% if c.benefit_type == 'rate' %}{{ s.payout|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }}{% else %}{{ s.payout|floatformat:0 }} pts{% endif %}</td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if c.benefit_type == 'rate' %}<p class="challenge-desc">The slab you reach pays on your whole total, not just the part above it.</p>{% endif %}
+        {% endif %}
+      </details>
+      {% endif %}
     </div>
     {% endfor %}
   </div>
 </div>
 
 <style>
+.challenge-details { margin-top:.7rem; font-size:.82rem; }
+.challenge-details summary { cursor:pointer; font-weight:700; opacity:.9; }
+.challenge-desc { margin:.5rem 0; opacity:.85; }
+.challenge-slabs { width:100%; margin-top:.4rem; border-collapse:collapse; }
+.challenge-slabs th, .challenge-slabs td { padding:.3rem .4rem; border-bottom:1px solid rgba(255,255,255,.15); text-align:left; }
+.challenge-slabs tr.is-current td { font-weight:800; background:rgba(255,255,255,.14); }
 .campaign-arena {
   background: linear-gradient(135deg, #1e1b4b 0%, #4338ca 55%, #7c3aed 100%);
   border-radius: 16px; padding: 1.1rem 1.1rem 1.25rem;

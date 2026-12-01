@@ -646,8 +646,15 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   `points_per_unit` unused). Slabs are in ₹ and points because points are
   rupees — a separate "campaign point" with a ₹/pt price was the first cut and
   read as two currencies on the dashboard. Settled by the same window delta
-  as the target payout. Not on the app's campaign builder yet (it shows rate
-  as "target").
+  as the target payout. Not on the app's campaign *builder* yet (it shows
+  rate as "target").
+- **What a live campaign means for one employee is `services/campaigns.live_challenges`**
+  — the web dashboard's challenge cards and the app home's campaign cards
+  (`active_campaigns`) both read it, so they show the same slabs and standing.
+  Each card opens into the whole ladder (web `<details>`, app tap-to-expand)
+  with the employee's slab marked; before 2026-12-01 neither showed the slabs.
+  Thunder AI reads campaigns for everyone (`OPEN_MODELS`), is told what each
+  benefit type means, and gets today's live campaigns in its per-question line.
   `clients.test.test_campaign_rate` pins it.
 
 ## Monthly celebration (Business Report)

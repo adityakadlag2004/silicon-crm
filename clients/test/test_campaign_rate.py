@@ -79,3 +79,20 @@ class CampaignRateSlabTests(TestCase):
         html = self.client.get(reverse("clients:employee_dashboard")).content.decode()
         self.assertIn("₹10,001 more → 60 pts per ₹1,000 on all of it", html)
         self.assertIn("₹40,000 · 50 pts per ₹1,000", html)
+        # The whole ladder opens under "See all slabs", the employee's slab marked.
+        self.assertIn("See all slabs", html)
+        self.assertIn("₹50,001 – ₹1,00,000", html)
+        self.assertIn("₹2,00,001+", html)
+        self.assertIn('class="is-current"', html)
+
+        # The app home gets the same ladder and the same standing.
+        camp = self.client.get(reverse("clients:app_dashboard")).json()["active_campaigns"][0]
+        p = camp["products"][0]
+        self.assertEqual((p["sold"], p["earned"], p["next_threshold"], p["next_payout"]), (40000, 2000, 50001, 60))
+        self.assertEqual([(sl["from"], sl["to"], sl["payout"], sl["current"]) for sl in p["slabs"]][:2],
+                         [(0, 50000, 50, True), (50001, 100000, 60, False)])
+
+        # Thunder AI is told what is live, and an employee may read the slabs.
+        from clients.services import assistant
+        self.assertIn("Live campaigns today: SIP League", assistant._system(rep.user, assistant.Scope(rep.user))[1]["text"])
+        self.assertTrue(assistant.Scope(rep.user).readable("CampaignSlab"))
