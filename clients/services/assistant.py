@@ -20,9 +20,9 @@ so a new model or field is visible to the bot with no edit here.
 (password hashes, push tokens) are refused before Django sees them.
 
 **Changes are drafts until a person confirms.** The ``propose_*`` tools
-(create/update a task, lead follow-up, remark, stage) validate and return a
-card; ``confirm()`` saves it through the shared services when the user taps
-Confirm. See "Changes" below.
+(``CHANGES``: tasks, leads and their requirements/family/goals, clients,
+claims) validate and return a card; ``confirm()`` saves it through the shared
+services when the user taps Confirm. See "Changes" below.
 
 **Everyone can ask; each person reads what their own screens show**
 (``Scope``). Admins read everything; managers everything but salaries;
@@ -42,15 +42,20 @@ import logging
 import os
 from collections import defaultdict
 from datetime import date, datetime, time
+from decimal import Decimal, InvalidOperation
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.core.cache import cache
-from django.core.exceptions import FieldDoesNotExist
+from django.core.exceptions import FieldDoesNotExist, ValidationError
+from django.db import transaction
 from django.db.models import Avg, Count, ForeignObjectRel, Max, Min, Q, Sum
 from django.urls import reverse
 from django.utils import timezone
+
+from .. import permissions
+from ..templatetags.custom_filters import inr
 
 log = logging.getLogger(__name__)
 
@@ -114,8 +119,7 @@ class Scope:
     """What the asking person may read. No user = everything (tests, shell)."""
 
     def __init__(self, user=None):
-        from .. import permissions
-
+        self.user = user
         admin = user is None or permissions.is_admin(user)
         emp = None if user is None else permissions.get_employee(user)
         self.hidden = HIDDEN_FIELDS if admin else HIDDEN_FIELDS | SECRET_FIELDS
@@ -378,7 +382,14 @@ def tool_client_overview(client_id, scope=None):
 # built from DATABASE values, never the model's wording. Nothing is written
 # until `confirm(token, user)`, which saves through the same services the web
 # and app screens use — so notifications, alarms and history all happen. A
-# token works once, for the admin it was drafted for, for an hour.
+# token works once, for the person it was drafted for, for an hour.
+#
+# Each change is held to the rule its own screen applies: a lead the person
+# can't see is not found, only an admin/manager hands a lead to someone else,
+# only the assigner (or a manager) deletes a task, an employee edits only the
+# clients mapped to them, a premium lead's loss goes for sign-off. Sales,
+# renewals, policies and payouts are not offered at all: every field on those
+# forms moves money or points.
 
 ACTION_SALT = "thunder.action"
 ACTION_TTL = 3600
@@ -414,13 +425,144 @@ def _get(model_name, pk, what, scope):
     return obj
 
 
+def _str(args, key, limit=255):
+    return str(args.get(key) or "").strip()[:limit]
+
+
+def _money(raw, what):
+    if raw in (None, ""):
+        return None
+    try:
+        value = Decimal(str(raw).replace(",", "").replace("₹", "").strip())
+    except InvalidOperation:
+        raise ToolError(f"{what} must be an amount in rupees, got {raw!r}")
+    if not value.is_finite() or value < 0:
+        raise ToolError(f"{what} must be a positive amount in rupees")
+    return value
+
+
+def _valid(check, raw):
+    """Run a forms validator; its message goes back to the model."""
+    try:
+        return check(raw)
+    except ValidationError as exc:
+        raise ToolError(exc.messages[0])
+
+
+def _show(v):
+    if v is None or v == "":
+        return "—"
+    if isinstance(v, bool):
+        return "Yes" if v else "No"
+    if isinstance(v, Decimal):
+        return f"₹{inr(v)}"
+    if isinstance(v, date):
+        return f"{v:%d %b %Y}"
+    return str(v)[:200]
+
+
+def _plain(values):
+    """Field values -> what a signed token can carry (JSON)."""
+    return {k: v.isoformat() if isinstance(v, date) else str(v) if isinstance(v, Decimal) else v
+            for k, v in values.items()}
+
+
+def _typed(model, values):
+    """`_plain` undone, field by field."""
+    return {k: model._meta.get_field(k).to_python(v) for k, v in values.items()}
+
+
+def _label(model, field):
+    return str(model._meta.get_field(field).verbose_name).capitalize()
+
+
+def _employee(raw, what="employee"):
+    from ..models import Employee
+
+    emp = (Employee.objects.filter(pk=raw, active=True).select_related("user").first()
+           if str(raw).isdigit() else None)
+    if emp is None:
+        raise ToolError(f"no active {what} with id {raw!r} — use search to find them")
+    return emp
+
+
+def _ids(raw):
+    return [int(x) for x in raw or [] if str(x).isdigit()]
+
+
+def _product(raw):
+    """A main product, by id, code or name — the requirement pickers offer main products only."""
+    from ..models import Product
+
+    qs, raw = Product.objects.selectable().main(), str(raw or "").strip()
+    found = list(qs.filter(pk=raw)) if raw.isdigit() else []
+    found = (found or list(qs.filter(Q(code__iexact=raw) | Q(name__iexact=raw)))
+             or list(qs.filter(name__icontains=raw)))
+    if not raw or len(found) != 1:
+        names = ", ".join(qs.in_display_order().values_list("name", flat=True))
+        raise ToolError(f"no single product matches {raw!r} — use one of: {names}")
+    return found[0]
+
+
+def _needs(items):
+    """[{product, amount, cover_amount, note}] -> [(Product, values)], only the keys given."""
+    out = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            raise ToolError("each requirement is an object: {product, amount, cover_amount, note}")
+        values = {k: _money(item[k], k) for k in ("amount", "cover_amount") if k in item}
+        if "note" in item:
+            values["note"] = _str(item, "note")
+        out.append((_product(item.get("product")), values))
+    return out
+
+
+def _need_line(product, values):
+    from ..models import LeadInterest
+
+    bits = []
+    if values.get("amount") is not None:
+        money = _show(values["amount"])
+        bits.append(f"{money} a month" if product.code in LeadInterest.MONTHLY_CODES
+                    else f"premium {money} a year" if product.is_insurance else money)
+    if values.get("cover_amount") is not None:
+        bits.append(f"cover {_show(values['cover_amount'])}")
+    if values.get("note"):
+        bits.append(values["note"])
+    return f"{product.name}: " + (" · ".join(bits) or "no amount yet")
+
+
+def _same_phone(phone, scope, lead=None, client=None):
+    """Warnings for a phone already on a lead this person can see, or on any client."""
+    from ..models import Client, Lead
+    from ..utils.phone_utils import digits10
+
+    d = digits10(phone or "")
+    if len(d) < 10:
+        return []
+    leads = Lead.objects.filter(scope.rows_of("Lead"), phone__endswith=d).exclude(pk=getattr(lead, "pk", None))
+    return ([f"⚠ Same phone as lead {x.customer_name} (#{x.pk})" for x in leads[:3]]
+            + [f"⚠ Same phone as client {c.name} (#{c.pk})"
+               for c in Client.objects.filter(phone__endswith=d).exclude(pk=getattr(client, "pk", None))[:3]])
+
+
+# ── Tasks ──
+
+def _assignees(task):
+    from ..models import Task
+
+    rows = (Task.objects.filter(assign_group=task.assign_group, is_deleted=False).select_related("assigned_to__user")
+            if task.assign_group else [task])
+    return ", ".join(str(t.assigned_to) for t in rows if t.assigned_to_id) or "nobody"
+
+
 def propose_task(args, scope):
     from ..models import Employee, Task
 
-    title = str(args.get("title") or "").strip()
+    title = _str(args, "title")
     if not title:
         raise ToolError("a task needs a title")
-    ids = [int(x) for x in args.get("assignee_ids") or [] if str(x).isdigit()]
+    ids = _ids(args.get("assignee_ids"))
     people = {e.pk: e for e in Employee.objects.filter(pk__in=ids, active=True).select_related("user")}
     missing = [i for i in ids if i not in people]
     if missing:
@@ -431,11 +573,10 @@ def propose_task(args, scope):
     d, t = _day(args.get("due_date"), "due_date"), _clock(args.get("due_time"))
     client = _get("Client", args["client_id"], "client", scope) if args.get("client_id") else None
     checklist = [str(c).strip()[:255] for c in args.get("checklist") or [] if str(c).strip()]
-    action = {"kind": "create_task", "title": title[:255], "assignee_ids": ids,
-              "description": str(args.get("description") or "").strip(), "priority": priority,
-              "due_date": d and d.isoformat(), "due_time": t and t.strftime("%H:%M"),
+    action = {"title": title, "assignee_ids": ids, "description": _str(args, "description", 5000),
+              "priority": priority, "due_date": d and d.isoformat(), "due_time": t and t.strftime("%H:%M"),
               "client_id": client and client.pk, "checklist": checklist}
-    lines = [f"“{action['title']}”",
+    lines = [f"“{title}”",
              "Assigned to: " + (", ".join(str(people[i]) for i in ids) or "nobody (unassigned)"),
              f"Due: {_when(d, t)}", f"Priority: {dict(Task.PRIORITY_CHOICES)[priority]}"]
     if client:
@@ -446,30 +587,282 @@ def propose_task(args, scope):
     return action, "Create task", lines
 
 
+def apply_task(a, user):
+    from ..models import Client
+    from . import tasks as task_service
+
+    created = task_service.create_task(
+        user, title=a["title"], assignee_ids=a["assignee_ids"], description=a["description"],
+        priority=a["priority"], due_date=_day(a["due_date"]), due_time=_clock(a["due_time"]),
+        client=Client.objects.filter(pk=a["client_id"]).first() if a["client_id"] else None,
+        checklist=a["checklist"])
+    return {"message": f"Task #{created[0].pk} created" + (f" for {len(created)} people" if len(created) > 1 else ""),
+            "url": _link("Task", created[0].pk)}
+
+
+def _open_task(task_id):
+    from ..models import Task
+
+    task = Task.objects.filter(pk=task_id, is_deleted=False).first()
+    if task is None:
+        raise ToolError("That task no longer exists.")
+    return task
+
+
 def propose_task_update(args, scope):
     from ..models import Task
+    from . import tasks as task_service
 
     task = _get("Task", args.get("task_id"), "task", scope)
     if task.is_deleted:
         raise ToolError("that task is in the bin")
-    action, lines = {"kind": "update_task", "task_id": task.pk}, [f"Task #{task.pk} “{task.title}”"]
-    if args.get("status"):
-        if args["status"] not in dict(Task.STATUS_CHOICES):
-            raise ToolError(f"status must be one of {list(dict(Task.STATUS_CHOICES))}")
-        action["status"] = args["status"]
-        lines.append(f"Status: {task.get_status_display()} → {dict(Task.STATUS_CHOICES)[args['status']]}")
+    priorities, statuses = dict(Task.PRIORITY_CHOICES), dict(Task.STATUS_CHOICES)
+    action, edit, lines = {"task_id": task.pk}, {}, [f"Task #{task.pk} “{task.title}”"]
+    if _str(args, "title") and _str(args, "title") != task.title:
+        edit["title"] = _str(args, "title")
+        lines.append(f"Title → “{edit['title']}”")
+    if "description" in args:
+        edit["description"] = _str(args, "description", 5000)
+        lines.append("Details → " + (f"“{edit['description'][:200]}”" if edit["description"] else "cleared"))
+    if args.get("priority"):
+        if args["priority"] not in priorities:
+            raise ToolError(f"priority must be one of {list(priorities)}")
+        edit["priority"] = args["priority"]
+        lines.append(f"Priority: {task.get_priority_display()} → {priorities[args['priority']]}")
+    if args.get("due_time") and not args.get("due_date"):
+        raise ToolError("give due_date with due_time (the task's current date if only the time moves)")
     if args.get("due_date"):
-        d, t = _day(args["due_date"], "due_date"), _clock(args.get("due_time"))
-        action["due_date"], action["due_time"] = d.isoformat(), t and t.strftime("%H:%M")
+        d, t = _day(args["due_date"], "due_date"), task.due_time
+        edit["due_date"] = d.isoformat()
+        if args.get("due_time"):  # left out, the task keeps its time
+            t = _clock(args["due_time"])
+            edit["due_time"] = t.strftime("%H:%M")
         lines.append(f"Due: {_when(task.due_date, task.due_time)} → {_when(d, t)}")
-    if str(args.get("comment") or "").strip():
-        action["comment"] = str(args["comment"]).strip()[:2000]
+    if args.get("assignee_ids") is not None:
+        people = [_employee(i) for i in args["assignee_ids"]]
+        if not people:
+            raise ToolError("give at least one assignee — to drop the task, propose_task_delete")
+        edit["assignees"] = [e.pk for e in people]
+        lines.append(f"Assigned to: {_assignees(task)} → {', '.join(map(str, people))}")
+    if isinstance(args.get("checklist"), list):
+        edit["checklist"] = [str(c).strip()[:255] for c in args["checklist"] if str(c).strip()]
+        lines += ["Checklist (ticks kept):"] + [f"☐ {c}" for c in edit["checklist"][:10]]
+    if args.get("status"):
+        if args["status"] not in statuses:
+            raise ToolError(f"status must be one of {list(statuses)}")
+        action["status"] = args["status"]
+        lines.append(f"Status: {task.get_status_display()} → {statuses[args['status']]}")
+    if (edit or "status" in action) and not task_service.can_edit(scope.user, task):
+        raise ToolError("only whoever assigned this task, its assignee or a manager can change it — "
+                        "a comment is fine")
+    if _str(args, "comment", 2000):
+        action["comment"] = _str(args, "comment", 2000)
         lines.append(f"Comment: “{action['comment'][:200]}”")
-    if len(action) == 2:
-        raise ToolError("nothing to change — give a status, a comment or a new due date")
-    if task.assigned_to_id:
-        lines.insert(1, f"Assigned to: {task.assigned_to}")
+    if edit:
+        action["edit"] = edit
+    if len(action) == 1:
+        raise ToolError("nothing to change — give a field to change, a status or a comment")
+    if "assignees" not in edit and task.assigned_to_id:
+        lines.insert(1, f"Assigned to: {_assignees(task)}")
     return action, "Update task", lines
+
+
+def apply_task_update(a, user):
+    from . import tasks as task_service
+
+    task = _open_task(a["task_id"])
+    if a.get("edit"):
+        task_service.apply_edit(task, user, a["edit"])
+    if "status" in a:
+        task_service.set_status(task, user, a["status"])
+    if "comment" in a:
+        task_service.add_comment(task, user, a["comment"])
+    return {"message": f"Task #{task.pk} updated", "url": _link("Task", task.pk)}
+
+
+def propose_task_delete(args, scope):
+    from . import tasks as task_service
+
+    task = _get("Task", args.get("task_id"), "task", scope)
+    if task.is_deleted:
+        raise ToolError("that task is already in the bin")
+    if not task_service.can_delete(scope.user, task):
+        raise ToolError("only whoever assigned this task (or a manager) can delete it")
+    lines = [f"Task #{task.pk} “{task.title}”", f"Assigned to: {_assignees(task)}",
+             "Moves to the recycle bin — it can be restored" + (" (for everyone it was given to)"
+                                                                if task.assign_group else "")]
+    if task.recurring_rule_id:
+        lines.append("Also stops its repeat series")
+    return {"task_id": task.pk}, "Delete task", lines
+
+
+def apply_task_delete(a, user):
+    from . import tasks as task_service
+
+    task = _open_task(a["task_id"])
+    task_service.delete_task(task, user)
+    # No "url": the bin is a manager's page. (Never send url=None — the app reads it as "null".)
+    return {"message": f"Task #{task.pk} moved to the recycle bin"}
+
+
+# ── Leads ──
+
+LEAD_TEXT = {"phone": 20, "email": 254, "notes": 5000, "occupation": 120, "city": 100, "hobbies": 2000}
+
+
+def _lead_fields(args):
+    """The lead details given in `args`, checked the way the lead form checks them."""
+    from django.core.validators import validate_email
+
+    from ..forms import validate_dob
+
+    vals = {f: _str(args, f, n) for f, n in LEAD_TEXT.items() if f in args}
+    if vals.get("email"):
+        _valid(validate_email, vals["email"])
+    if "date_of_birth" in args:
+        vals["date_of_birth"] = _valid(lambda raw: validate_dob(raw, required=False), args["date_of_birth"])
+    for f in ("income", "expenses"):
+        if f in args:
+            vals[f] = _money(args[f], f)
+    if "data_received" in args:
+        vals["data_received"] = bool(args["data_received"])
+    return vals
+
+
+def _lead_owner(args, scope):
+    """The employee named as owner — giving a lead to someone else is an admin/manager move."""
+    if not args.get("assigned_to_id"):
+        return None
+    if not permissions.is_admin_or_manager(scope.user):
+        raise ToolError("only an admin or manager can give a lead to someone else — add them as a collaborator")
+    return _employee(args["assigned_to_id"])
+
+
+def _collaborators(args, owner):
+    # The owner is on the team by definition — never also a collaborator (LeadForm.clean_collaborators).
+    return [_employee(i) for i in args.get("collaborator_ids") or [] if str(i) != str(owner.pk)]
+
+
+def _lead(a):
+    from ..models import Lead
+
+    lead = Lead.objects.filter(pk=a["lead_id"]).first()
+    if lead is None:
+        raise ToolError("That lead no longer exists.")
+    return lead
+
+
+def propose_lead_create(args, scope):
+    from ..models import Lead
+
+    name = _str(args, "customer_name")
+    if not name:
+        raise ToolError("a lead needs the customer's name")
+    owner = _lead_owner(args, scope) or permissions.get_employee(scope.user)
+    if owner is None:
+        raise ToolError("say which employee owns this lead (assigned_to_id)")
+    stage = args.get("stage") or Lead.STAGE_SUSPECT
+    stages = dict(Lead.STAGE_CHOICES)
+    if stage not in stages:
+        raise ToolError(f"stage must be one of {list(stages)}")
+    vals, team, needs = _lead_fields(args), _collaborators(args, owner), _needs(args.get("requirements"))
+    lines = ([f"Name: {name}", f"Owner: {owner}", f"Stage: {stages[stage]}"]
+             + [f"{_label(Lead, f)}: {_show(v)}" for f, v in vals.items() if v not in (None, "")]
+             + ([f"Working with: {', '.join(map(str, team))}"] if team else [])
+             + [f"Needs {_need_line(p, v)}" for p, v in needs]
+             + _same_phone(vals.get("phone"), scope))
+    return ({"customer_name": name, "owner_id": owner.pk, "stage": stage, "fields": _plain(vals),
+             "collaborator_ids": [e.pk for e in team],
+             "needs": [{"product_id": p.pk, **_plain(v)} for p, v in needs]}, "Add lead", lines)
+
+
+def _needs_back(rows):
+    from ..models import LeadInterest, Product
+
+    products = Product.objects.in_bulk([r["product_id"] for r in rows])
+    return [(products[r["product_id"]], _typed(LeadInterest, {k: v for k, v in r.items() if k != "product_id"}))
+            for r in rows if r["product_id"] in products]
+
+
+def apply_lead_create(a, user):
+    from ..models import Employee, Lead
+    from . import leads as lead_service
+
+    owner = Employee.objects.filter(pk=a["owner_id"], active=True).first()
+    if owner is None:
+        raise ToolError("The lead's owner is no longer active — ask again with someone else.")
+    lead = lead_service.create_lead(user, customer_name=a["customer_name"], assigned_to=owner, stage=a["stage"],
+                                    interests=_needs_back(a["needs"]), **_typed(Lead, a["fields"]))
+    if a["collaborator_ids"]:
+        lead.collaborators.set(Employee.objects.filter(pk__in=a["collaborator_ids"]))
+    return {"message": f"Lead {lead.customer_name} added at {lead.get_stage_display()}",
+            "url": _link("Lead", lead.pk)}
+
+
+def propose_lead_update(args, scope):
+    from ..models import Lead
+
+    lead = _get("Lead", args.get("lead_id"), "lead", scope)
+    vals = _lead_fields(args)
+    if "customer_name" in args:
+        if not _str(args, "customer_name"):
+            raise ToolError("the name can't be blank")
+        vals["customer_name"] = _str(args, "customer_name")
+    vals = {f: v for f, v in vals.items() if v != getattr(lead, f)}
+    action = {"lead_id": lead.pk, "fields": _plain(vals)}
+    lines = [f"Lead: {lead.customer_name}"] + [
+        f"{_label(Lead, f)}: {_show(getattr(lead, f))} → {_show(v)}" for f, v in vals.items()]
+    owner = _lead_owner(args, scope)
+    if owner and owner.pk != lead.assigned_to_id:
+        action["owner_id"] = owner.pk
+        lines.append(f"Owner: {lead.assigned_to} → {owner}")
+    if "collaborator_ids" in args:
+        team = _collaborators(args, owner or lead.assigned_to)
+        action["collaborator_ids"] = [e.pk for e in team]
+        lines.append("Working with: " + (", ".join(map(str, team)) or "nobody else"))
+    if not vals and len(action) == 2:
+        raise ToolError("nothing to change — every value given is what the lead already has")
+    return action, "Update lead", lines + _same_phone(vals.get("phone"), scope, lead)
+
+
+def apply_lead_update(a, user):
+    from ..models import Employee, Lead
+
+    lead = _lead(a)
+    for f, v in _typed(Lead, a["fields"]).items():
+        setattr(lead, f, v)
+    if "owner_id" in a:
+        lead.assigned_to = Employee.objects.filter(pk=a["owner_id"], active=True).first() or lead.assigned_to
+    lead.save()
+    if "collaborator_ids" in a:
+        lead.collaborators.set(Employee.objects.filter(pk__in=a["collaborator_ids"]).exclude(pk=lead.assigned_to_id))
+    return {"message": f"{lead.customer_name} updated", "url": _link("Lead", lead.pk)}
+
+
+def propose_lead_requirements(args, scope):
+    lead = _get("Lead", args.get("lead_id"), "lead", scope)
+    needs, drop = _needs(args.get("set")), [_product(p) for p in args.get("remove") or []]
+    have = set(lead.interests.values_list("product_id", flat=True))
+    missing = [p.name for p in drop if p.pk not in have]
+    if missing:
+        raise ToolError(f"{lead.customer_name} has no {', '.join(missing)} requirement to remove")
+    if not needs and not drop:
+        raise ToolError("nothing to change — give requirements to set or remove")
+    lines = ([f"Lead: {lead.customer_name}"]
+             + [("Update " if p.pk in have else "Add ") + _need_line(p, v) for p, v in needs]
+             + [f"Remove {p.name}" for p in drop])
+    return ({"lead_id": lead.pk, "needs": [{"product_id": p.pk, **_plain(v)} for p, v in needs],
+             "remove": [p.pk for p in drop]}, "Lead requirements", lines)
+
+
+def apply_lead_requirements(a, user):
+    from . import leads as lead_service
+
+    lead = _lead(a)
+    for product, values in _needs_back(a["needs"]):
+        lead_service.set_interest(lead, product, **values)
+    lead.interests.filter(product_id__in=a["remove"]).delete()
+    return {"message": f"{lead.customer_name}'s requirements updated", "url": _link("Lead", lead.pk)}
 
 
 def propose_lead_followup(args, scope):
@@ -479,58 +872,350 @@ def propose_lead_followup(args, scope):
         raise ToolError("a follow-up needs both date (YYYY-MM-DD) and time (HH:MM)")
     if timezone.make_aware(datetime.combine(d, t)) <= timezone.now():
         raise ToolError("that time has already passed")
-    note = str(args.get("note") or "").strip()[:500]
-    action = {"kind": "lead_followup", "lead_id": lead.pk, "date": d.isoformat(),
-              "time": t.strftime("%H:%M"), "note": note}
+    note = _str(args, "note", 500)
+    action = {"lead_id": lead.pk, "date": d.isoformat(), "time": t.strftime("%H:%M"), "note": note}
     lines = [f"Lead: {lead.customer_name}", f"When: {_when(d, t)}",
              f"Rings: {lead.assigned_to or 'the lead owner'}"] + ([f"Note: {note}"] if note else [])
     return action, "Schedule lead follow-up", lines
 
 
+def apply_lead_followup(a, user):
+    from . import leads as lead_service
+
+    lead = _lead(a)
+    when = timezone.make_aware(datetime.combine(_day(a["date"]), _clock(a["time"])))
+    lead_service.schedule_followup(lead, when, note=a["note"], actor=user)
+    return {"message": f"Follow-up booked for {lead.customer_name}, {when:%d %b %I:%M %p}",
+            "url": _link("Lead", lead.pk)}
+
+
 def propose_lead_remark(args, scope):
     lead = _get("Lead", args.get("lead_id"), "lead", scope)
-    text = str(args.get("text") or "").strip()[:2000]
+    text = _str(args, "text", 2000)
     if not text:
         raise ToolError("the remark is empty")
-    return ({"kind": "lead_remark", "lead_id": lead.pk, "text": text}, "Add lead remark",
+    return ({"lead_id": lead.pk, "text": text}, "Add lead remark",
             [f"Lead: {lead.customer_name}", f"“{text[:300]}”"])
+
+
+def apply_lead_remark(a, user):
+    from . import leads as lead_service
+
+    lead = _lead(a)
+    lead_service.add_remark(lead, a["text"], user)
+    return {"message": f"Remark added to {lead.customer_name}", "url": _link("Lead", lead.pk)}
+
+
+LOST = "lost"
 
 
 def propose_lead_stage(args, scope):
     from ..models import Lead
+    from . import leads as lead_service
 
     lead = _get("Lead", args.get("lead_id"), "lead", scope)
-    stages = dict(Lead.STAGE_CHOICES)
+    stages, note = dict(Lead.STAGE_CHOICES), _str(args, "note", 500)
+    action = {"lead_id": lead.pk, "stage": args.get("stage"), "note": note}
+    if args.get("stage") == LOST:
+        if lead.is_discarded:
+            raise ToolError(f"{lead.customer_name} is already lost")
+        decider = lead_service.can_decide_loss(scope.user)
+        if lead.loss_requested_at and not decider:
+            raise ToolError("a request to drop this lead is already waiting for an admin or manager")
+        if not note:
+            raise ToolError("ask why it was lost — the reason is what the pipeline report learns from")
+        lines = [f"Lead: {lead.customer_name}", f"Mark lost at {lead.get_stage_display()}", f"Reason: {note}"]
+        if lead.loss_requested_at:
+            lines.append("Approves the waiting request to drop it")
+        lines.append("Premium lead: this asks an admin or manager to sign off; it stays live until they do"
+                     if lead.needs_loss_signoff and not decider else "Its open follow-ups are cancelled")
+        return action, "Mark lead lost", lines
     if args.get("stage") not in stages:
-        raise ToolError(f"stage must be one of {list(stages)}")
+        raise ToolError(f"stage must be one of {list(stages) + [LOST]}")
     if args["stage"] == lead.stage and not lead.is_discarded:
         raise ToolError(f"{lead.customer_name} is already at {stages[lead.stage]}")
-    note = str(args.get("note") or "").strip()[:500]
     was = "Lost" if lead.is_discarded else stages.get(lead.stage, lead.stage)
-    return ({"kind": "lead_stage", "lead_id": lead.pk, "stage": args["stage"], "note": note},
-            "Move lead stage",
+    return (action, "Reopen lead" if lead.is_discarded else "Move lead stage",
             [f"Lead: {lead.customer_name}", f"Stage: {was} → {stages[args['stage']]}"]
             + ([f"Note: {note}"] if note else []))
 
 
-PROPOSALS = {"propose_task": propose_task, "propose_task_update": propose_task_update,
-             "propose_lead_followup": propose_lead_followup, "propose_lead_remark": propose_lead_remark,
-             "propose_lead_stage": propose_lead_stage}
+def apply_lead_stage(a, user):
+    from . import leads as lead_service
+
+    lead = _lead(a)
+    if a["stage"] == LOST:
+        lead_service.mark_lost(lead, user, a["note"])
+        if lead.loss_requested_at:
+            return {"message": f"{lead.customer_name} sent to an admin/manager to sign off the loss",
+                    "url": _link("Lead", lead.pk)}
+        return {"message": f"{lead.customer_name} marked lost", "url": _link("Lead", lead.pk)}
+    lead_service.set_stage(lead, a["stage"], user, a["note"])
+    return {"message": f"{lead.customer_name} moved to {lead.get_stage_display()}", "url": _link("Lead", lead.pk)}
+
+
+def propose_lead_convert(args, scope):
+    from ..models import Lead
+
+    lead = _get("Lead", args.get("lead_id"), "lead", scope)
+    if lead.converted_client_id:
+        raise ToolError(f"already converted — client #{lead.converted_client_id} ({_link('Client', lead.converted_client_id)})")
+    if lead.stage != Lead.STAGE_ORDER or lead.is_discarded:
+        raise ToolError("only a live lead at Order can become a client — move it to Order first")
+    lines = [f"New client: {lead.customer_name}", f"Mapped to: {lead.assigned_to}",
+             f"Phone: {_show(lead.phone)} · Email: {_show(lead.email)}",
+             f"Date of birth: {_show(lead.date_of_birth)}"]
+    if not lead.date_of_birth:
+        lines.append("⚠ No date of birth on the lead — the client will need one")
+    return {"lead_id": lead.pk}, "Convert lead to client", lines + _same_phone(lead.phone, scope, lead)
+
+
+def apply_lead_convert(a, user):
+    from . import leads as lead_service
+
+    try:
+        client = lead_service.convert_to_client(_lead(a), user=user)
+    except ValueError as exc:
+        raise ToolError(str(exc))
+    return {"message": f"Client {client.name} created (#{client.pk})", "url": _link("Client", client.pk)}
+
+
+# Rows hanging off a lead, saved through the same ModelForm as the lead page's modal.
+LEAD_ROWS = {
+    "propose_lead_family": ("family_members", "member_id", "LeadFamilyMemberForm", "family member",
+                            ("name", "relation", "via", "date_of_birth", "phone", "occupation", "notes")),
+    "propose_lead_goal": ("goals", "goal_id", "LeadGoalForm", "goal",
+                          ("kind", "member", "target_amount", "target_year", "note")),
+}
+
+
+def _row_form(kind, lead, row_id, given):
+    """(row, bound form) for a lead's family member / goal, existing values kept."""
+    from django.forms.models import model_to_dict
+
+    from .. import forms
+
+    related, _id, form_name, what, fields = LEAD_ROWS[kind]
+    manager = getattr(lead, related)
+    row = None
+    if row_id is not None:
+        row = manager.filter(pk=row_id).first() if str(row_id).isdigit() else None
+        if row is None:
+            raise ToolError(f"{lead.customer_name} has no {what} with id {row_id!r}")
+    data = {f: v for f, v in model_to_dict(row, fields).items() if v is not None} if row else {}
+    data.update({f: "" if given[f] is None else given[f] for f in fields if f in given})
+    return row, getattr(forms, form_name)(data, instance=row or manager.model(lead=lead))
+
+
+def _form_value(form, f):
+    v, field = form.cleaned_data.get(f), form.fields[f]
+    if isinstance(v, str) and v and getattr(field, "choices", None):
+        return dict(field.choices).get(v, v)
+    return _show(v)
+
+
+def _propose_lead_row(kind, args, scope):
+    related, id_key, _form, what, fields = LEAD_ROWS[kind]
+    lead = _get("Lead", args.get("lead_id"), "lead", scope)
+    given = {f: args[f] for f in fields if f in args}
+    row, form = _row_form(kind, lead, args.get(id_key), given)
+    action = {"lead_id": lead.pk, "row_id": row and row.pk, "given": given, "delete": bool(args.get("delete"))}
+    if action["delete"]:
+        if row is None:
+            raise ToolError(f"give the {id_key} of the {what} to remove")
+        return action, f"Remove {what}", [f"Lead: {lead.customer_name}", f"Remove {row}"]
+    if not form.is_valid():
+        raise ToolError("; ".join(f"{f}: {' '.join(errs)}" for f, errs in form.errors.items()))
+    shown = [f for f in fields if f in given] if row else [f for f in fields if form.cleaned_data.get(f) not in (None, "")]
+    return (action, f"{'Edit' if row else 'Add'} {what}",
+            [f"Lead: {lead.customer_name}"] + [f"{form.fields[f].label}: {_form_value(form, f)}" for f in shown])
+
+
+def _apply_lead_row(kind, a, user):
+    lead = _lead(a)
+    row, form = _row_form(kind, lead, a["row_id"], a["given"])
+    what = LEAD_ROWS[kind][3]
+    if a["delete"]:
+        row.delete()
+        return {"message": f"Removed {row} from {lead.customer_name}", "url": _link("Lead", lead.pk)}
+    if not form.is_valid():
+        raise ToolError(f"The {what} no longer validates — ask again.")
+    form.save()
+    return {"message": f"Saved {form.instance} on {lead.customer_name}", "url": _link("Lead", lead.pk)}
+
+
+def propose_lead_family(args, scope):
+    return _propose_lead_row("propose_lead_family", args, scope)
+
+
+def apply_lead_family(a, user):
+    return _apply_lead_row("propose_lead_family", a, user)
+
+
+def propose_lead_goal(args, scope):
+    return _propose_lead_row("propose_lead_goal", args, scope)
+
+
+def apply_lead_goal(a, user):
+    return _apply_lead_row("propose_lead_goal", a, user)
+
+
+# ── Clients ──
+
+def propose_client_create(args, scope):
+    from . import clients as client_service
+
+    if args.get("mapped_to_id"):
+        if not permissions.is_admin(scope.user):
+            raise ToolError("only an admin maps a new client to someone else — it will be mapped to you")
+        _employee(args["mapped_to_id"])
+    data = {k: args[k] for k in ("name", "phone", "email", "pan", "date_of_birth", "address", "mapped_to_id")
+            if k in args}
+    try:
+        f = client_service.new_client_fields(scope.user, data)
+    except ValueError as exc:
+        raise ToolError(str(exc))
+    lines = ([f"Name: {f['name']}", f"Phone: {f['phone']}", f"Date of birth: {_show(f['date_of_birth'])}"]
+             + [f"{k.title()}: {f[k]}" for k in ("email", "address") if f[k]] + ([f"PAN: {f['pan']}"] if f["pan"] else [])
+             + [f"Mapped to: {f['mapped_to'] or 'nobody (unmapped)'}"] + _same_phone(f["phone"], scope))
+    return {"data": data}, "Add client", lines
+
+
+def apply_client_create(a, user):
+    from . import clients as client_service
+
+    try:
+        client = client_service.create_client(user, a["data"])
+    except ValueError as exc:
+        raise ToolError(str(exc))
+    return {"message": f"Client {client.name} added (#{client.pk})", "url": _link("Client", client.pk)}
+
+
+def propose_client_update(args, scope):
+    from django.core.validators import validate_email
+
+    from ..forms import validate_dob, validate_pan
+    from ..models import Client
+
+    client = _get("Client", args.get("client_id"), "client", scope)
+    me = permissions.get_employee(scope.user)
+    if scope.limited and (me is None or client.mapped_to_id != me.pk):
+        raise ToolError("you can edit only clients mapped to you — ask an admin")
+    vals = {f: _str(args, f, 2000 if f == "address" else 255) or None
+            for f in ("name", "phone", "email", "address") if f in args}
+    if "name" in vals and not vals["name"]:
+        raise ToolError("the name can't be blank")
+    if vals.get("email"):
+        _valid(validate_email, vals["email"])
+    if "pan" in args:
+        vals["pan"] = _valid(validate_pan, args["pan"])
+    if "date_of_birth" in args:
+        vals["date_of_birth"] = _valid(lambda raw: validate_dob(raw, required=False), args["date_of_birth"])
+    vals = {f: v for f, v in vals.items() if v != getattr(client, f)}
+    action = {"client_id": client.pk, "fields": _plain(vals)}
+    lines = [f"Client: {client.name}"] + [f"{_label(Client, f)}: {_show(getattr(client, f))} → {_show(v)}"
+                                          for f, v in vals.items()]
+    if "mapped_to_id" in args:
+        if not permissions.is_admin(scope.user):
+            raise ToolError("only an admin can change who a client is mapped to")
+        emp = _employee(args["mapped_to_id"]) if args["mapped_to_id"] else None
+        if emp != client.mapped_to:
+            action["mapped_to_id"] = emp and emp.pk
+            lines.append(f"Mapped to: {client.mapped_to or 'nobody'} → {emp or 'nobody (unmapped)'}")
+    if not vals and "mapped_to_id" not in action:
+        raise ToolError("nothing to change — every value given is what the client already has")
+    return action, "Update client", lines + _same_phone(vals.get("phone"), scope, client=client)
+
+
+def apply_client_update(a, user):
+    from ..models import Client, Employee
+
+    client = Client.objects.filter(pk=a["client_id"]).first()
+    if client is None:
+        raise ToolError("That client no longer exists.")
+    if a["fields"]:
+        for f, v in _typed(Client, a["fields"]).items():
+            setattr(client, f, v)
+        client.edited_at, client.edited_by = timezone.now(), permissions.get_employee(user)
+        client.save()
+    if "mapped_to_id" in a:
+        emp = Employee.objects.filter(pk=a["mapped_to_id"]).first() if a["mapped_to_id"] else None
+        client.reassign_to(emp, changed_by=user, note="Thunder AI")
+    return {"message": f"Client {client.name} updated", "url": _link("Client", client.pk)}
+
+
+# ── Claims ──
+
+def propose_claim_update(args, scope):
+    from ..models import InsuranceClaim
+
+    claim = _get("InsuranceClaim", args.get("claim_id"), "claim", scope)
+    statuses, note = dict(InsuranceClaim.STATUS_CHOICES), _str(args, "note", 1000)
+    status = args.get("status") or None
+    if status and status not in statuses:
+        raise ToolError(f"status must be one of {list(statuses)}")
+    if status == claim.status:
+        status = None
+    settled = _money(args.get("settled_amount"), "settled_amount")
+    if settled is not None and status != InsuranceClaim.STATUS_SETTLED:
+        raise ToolError("settled_amount goes with status settled")
+    if not status and not note:
+        raise ToolError("nothing to change — give a new status or a note")
+    lines = [f"{claim} · {claim.policy.client.name}"]
+    if status:
+        lines.append(f"Stage: {claim.get_status_display()} → {statuses[status]}")
+    if settled is not None:
+        lines.append(f"Settled: {_show(settled)}")
+    if note:
+        lines.append(f"Note: “{note[:300]}”")
+    return ({"claim_id": claim.pk, "status": status, "note": note, "settled": settled and str(settled)},
+            "Update claim", lines)
+
+
+def apply_claim_update(a, user):
+    from ..models import InsuranceClaim
+    from . import claims as claim_service
+
+    claim = InsuranceClaim.objects.filter(pk=a["claim_id"]).first()
+    if claim is None:
+        raise ToolError("That claim no longer exists.")
+    if a["status"]:
+        claim_service.advance_stage(claim, a["status"], user, note=a["note"],
+                                    settled_amount=Decimal(a["settled"]) if a["settled"] else None)
+    else:
+        claim_service.add_note(claim, user, a["note"])
+    return {"message": f"Claim #{claim.pk} updated", "url": _link("InsuranceClaim", claim.pk)}
+
+
+# tool name -> (draft it, save it). The tool name is the token's `kind`.
+CHANGES = {
+    "propose_task": (propose_task, apply_task),
+    "propose_task_update": (propose_task_update, apply_task_update),
+    "propose_task_delete": (propose_task_delete, apply_task_delete),
+    "propose_lead_create": (propose_lead_create, apply_lead_create),
+    "propose_lead_update": (propose_lead_update, apply_lead_update),
+    "propose_lead_requirements": (propose_lead_requirements, apply_lead_requirements),
+    "propose_lead_followup": (propose_lead_followup, apply_lead_followup),
+    "propose_lead_remark": (propose_lead_remark, apply_lead_remark),
+    "propose_lead_stage": (propose_lead_stage, apply_lead_stage),
+    "propose_lead_convert": (propose_lead_convert, apply_lead_convert),
+    "propose_lead_family": (propose_lead_family, apply_lead_family),
+    "propose_lead_goal": (propose_lead_goal, apply_lead_goal),
+    "propose_client_create": (propose_client_create, apply_client_create),
+    "propose_client_update": (propose_client_update, apply_client_update),
+    "propose_claim_update": (propose_claim_update, apply_claim_update),
+}
 
 
 def draft(name, args, user, scope=None):
     """Validate a proposed change and seal it for this user. Returns the card."""
-    action, title, lines = PROPOSALS[name](args, scope or Scope(user))
-    token = signing.dumps({"uid": user.pk, "a": action}, salt=ACTION_SALT, compress=True)
+    action, title, lines = CHANGES[name][0](args, scope or Scope(user))
+    token = signing.dumps({"uid": user.pk, "a": {**action, "kind": name}}, salt=ACTION_SALT, compress=True)
     return {"token": token, "title": title, "lines": lines}
 
 
 def confirm(token, user):
     """Save a drafted change. Returns {"message", "url"}; raises ToolError if it can't."""
-    from ..models import Client, Lead, Task
-    from . import leads as lead_service
-    from . import tasks as task_service
-
     try:
         sealed = signing.loads(token, salt=ACTION_SALT, max_age=ACTION_TTL)
     except signing.SignatureExpired:
@@ -539,48 +1224,22 @@ def confirm(token, user):
         raise ToolError("This draft isn't valid.")
     if sealed.get("uid") != user.pk:
         raise ToolError("This draft was made for someone else.")
+    change = CHANGES.get(sealed["a"].get("kind"))
+    if change is None:
+        raise ToolError("This draft is from an older version — ask again.")
     # Once only: a double tap or a replayed request must not create two tasks.
     if not cache.add("thunder.done:" + hashlib.sha256(token.encode()).hexdigest()[:40], 1, ACTION_TTL * 2):
         raise ToolError("This change was already saved.")
+    with transaction.atomic():  # a change that fails half way leaves nothing behind
+        return change[1](sealed["a"], user)
 
-    a, kind = sealed["a"], sealed["a"]["kind"]
-    if kind == "create_task":
-        created = task_service.create_task(
-            user, title=a["title"], assignee_ids=a["assignee_ids"], description=a["description"],
-            priority=a["priority"], due_date=_day(a["due_date"]), due_time=_clock(a["due_time"]),
-            client=Client.objects.filter(pk=a["client_id"]).first() if a["client_id"] else None,
-            checklist=a["checklist"])
-        return {"message": f"Task #{created[0].pk} created" + (f" for {len(created)} people" if len(created) > 1 else ""),
-                "url": _link("Task", created[0].pk)}
-    if kind == "update_task":
-        task = Task.objects.filter(pk=a["task_id"], is_deleted=False).first()
-        if task is None:
-            raise ToolError("That task no longer exists.")
-        if "status" in a:
-            task_service.set_status(task, user, a["status"])
-        if "due_date" in a:
-            task_service.set_due(task, user, _day(a["due_date"]), _clock(a["due_time"]))
-        if "comment" in a:
-            task_service.add_comment(task, user, a["comment"])
-        return {"message": f"Task #{task.pk} updated", "url": _link("Task", task.pk)}
 
-    lead = Lead.objects.filter(pk=a["lead_id"]).first()
-    if lead is None:
-        raise ToolError("That lead no longer exists.")
-    if kind == "lead_followup":
-        when = timezone.make_aware(datetime.combine(_day(a["date"]), _clock(a["time"])))
-        lead_service.schedule_followup(lead, when, note=a["note"], actor=user)
-        return {"message": f"Follow-up booked for {lead.customer_name}, {when:%d %b %I:%M %p}",
-                "url": _link("Lead", lead.pk)}
-    if kind == "lead_remark":
-        lead_service.add_remark(lead, a["text"], user)
-        return {"message": f"Remark added to {lead.customer_name}", "url": _link("Lead", lead.pk)}
-    if kind == "lead_stage":
-        lead_service.set_stage(lead, a["stage"], user, a["note"])
-        return {"message": f"{lead.customer_name} moved to {lead.get_stage_display()}",
-                "url": _link("Lead", lead.pk)}
-    raise ToolError(f"unknown change {kind!r}")
-
+DRAFT_NOTE = (" Drafts the change only: the user sees a card and nothing is saved until they tap Confirm. "
+              "Look up every id first (search/query); never guess one.")
+_S, _I, _N = {"type": "string"}, {"type": "integer"}, {"type": "number"}
+_IDS, _LIST = {"type": "array", "items": _I}, {"type": "array", "items": _S}
+_NEEDS = {"type": "array", "items": {"type": "object", "required": ["product"], "properties": {
+    "product": _S, "amount": _N, "cover_amount": _N, "note": _S}}}
 
 TOOLS = [
     {
@@ -630,48 +1289,85 @@ TOOLS = [
                        "page names and urls.",
         "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     },
-    {
-        "name": "propose_task",
-        "description": "Draft a new task. assignee_ids are Employee ids (several = one shared task); "
-                       "due_date YYYY-MM-DD, due_time HH:MM 24h (resolve 'tomorrow 11am' from today's date); "
-                       "priority low/medium/high/critical; client_id when the task is about a client. Drafts the change only: the user sees a card and nothing is saved until they tap Confirm. Look up every id first (search/query); never guess one.",
-        "input_schema": {"type": "object", "properties": {
-            "title": {"type": "string"}, "assignee_ids": {"type": "array", "items": {"type": "integer"}},
-            "description": {"type": "string"}, "due_date": {"type": "string"}, "due_time": {"type": "string"},
-            "priority": {"type": "string"}, "client_id": {"type": "integer"},
-            "checklist": {"type": "array", "items": {"type": "string"}}}, "required": ["title"]},
-    },
-    {
-        "name": "propose_task_update",
-        "description": "Draft a change to one task: a new status (pending/in_progress/completed/cancelled), a "
-                       "comment, and/or a new due_date (+ due_time). Drafts the change only: the user sees a card and nothing is saved until they tap Confirm. Look up every id first (search/query); never guess one.",
-        "input_schema": {"type": "object", "properties": {
-            "task_id": {"type": "integer"}, "status": {"type": "string"}, "comment": {"type": "string"},
-            "due_date": {"type": "string"}, "due_time": {"type": "string"}}, "required": ["task_id"]},
-    },
-    {
-        "name": "propose_lead_followup",
-        "description": "Draft a follow-up call on a lead at date (YYYY-MM-DD) + time (HH:MM); it rings the "
-                       "lead's owner like a task. Drafts the change only: the user sees a card and nothing is saved until they tap Confirm. Look up every id first (search/query); never guess one.",
-        "input_schema": {"type": "object", "properties": {
-            "lead_id": {"type": "integer"}, "date": {"type": "string"}, "time": {"type": "string"},
-            "note": {"type": "string"}}, "required": ["lead_id", "date", "time"]},
-    },
-    {
-        "name": "propose_lead_remark",
-        "description": "Draft a note on a lead's history (what was discussed, what's next). Drafts the change only: the user sees a card and nothing is saved until they tap Confirm. Look up every id first (search/query); never guess one.",
-        "input_schema": {"type": "object", "properties": {
-            "lead_id": {"type": "integer"}, "text": {"type": "string"}}, "required": ["lead_id", "text"]},
-    },
-    {
-        "name": "propose_lead_stage",
-        "description": "Draft a SPANCO stage move (suspect/prospect/approach/negotiation/conclusion/order) for "
-                       "a lead, with an optional note. Marking a lead lost is not available. Drafts the change only: the user sees a card and nothing is saved until they tap Confirm. Look up every id first (search/query); never guess one.",
-        "input_schema": {"type": "object", "properties": {
-            "lead_id": {"type": "integer"}, "stage": {"type": "string"}, "note": {"type": "string"}},
-            "required": ["lead_id", "stage"]},
-    },
-]
+] + [{"name": n, "description": d + DRAFT_NOTE, "input_schema": {"type": "object", "properties": p, "required": r}}
+      for n, d, p, r in [
+    ("propose_task",
+     "Draft a new task. assignee_ids are Employee ids (several = one shared task); due_date YYYY-MM-DD, due_time "
+     "HH:MM 24h (resolve 'tomorrow 11am' from today's date); priority low/medium/high/critical; client_id when the "
+     "task is about a client.",
+     {"title": _S, "assignee_ids": _IDS, "description": _S, "due_date": _S, "due_time": _S, "priority": _S,
+      "client_id": _I, "checklist": _LIST}, ["title"]),
+    ("propose_task_update",
+     "Draft a change to one task: status (pending/in_progress/completed/cancelled), a comment, a new due_date "
+     "(+ optional due_time; without it the time stays), title, description, priority, assignee_ids (the COMPLETE "
+     "new list of Employee ids — reassigning keeps the task's history), checklist (the COMPLETE new list of items; "
+     "items kept by title keep their ticks). Send only what changes.",
+     {"task_id": _I, "status": _S, "comment": _S, "due_date": _S, "due_time": _S, "title": _S, "description": _S,
+      "priority": _S, "assignee_ids": _IDS, "checklist": _LIST}, ["task_id"]),
+    ("propose_task_delete", "Draft moving a task to the recycle bin (restorable; a shared task goes for everyone).",
+     {"task_id": _I}, ["task_id"]),
+    ("propose_lead_create",
+     "Draft a new lead. Search first: if the person is already a lead or client, say so instead. stage defaults to "
+     "suspect; assigned_to_id (Employee id) only when the user names an owner — otherwise it is theirs; "
+     "collaborator_ids are colleagues working it too; requirements as in propose_lead_requirements.",
+     {"customer_name": _S, "phone": _S, "email": _S, "stage": _S, "assigned_to_id": _I, "collaborator_ids": _IDS,
+      "notes": _S, "date_of_birth": _S, "occupation": _S, "city": _S, "hobbies": _S, "income": _N,
+      "requirements": _NEEDS}, ["customer_name"]),
+    ("propose_lead_update",
+     "Draft a change to a lead's details. Send only the fields that change. notes REPLACES the notes field (to log "
+     "what happened use propose_lead_remark); income/expenses are monthly rupees; assigned_to_id hands the lead to "
+     "another owner; collaborator_ids is the COMPLETE new list of colleagues on it.",
+     {"lead_id": _I, "customer_name": _S, "phone": _S, "email": _S, "notes": _S, "date_of_birth": _S,
+      "occupation": _S, "city": _S, "hobbies": _S, "income": _N, "expenses": _N, "data_received": {"type": "boolean"},
+      "assigned_to_id": _I, "collaborator_ids": _IDS}, ["lead_id"]),
+    ("propose_lead_requirements",
+     "Draft what a lead needs, by product (main product name, e.g. SIP, Lumpsum, Life Insurance, Health Insurance). "
+     "set adds a requirement or updates one (only the keys given change); remove drops products. amount: the "
+     "MONTHLY instalment for a SIP, the YEARLY premium for insurance, else the amount to invest; cover_amount: sum "
+     "assured / cover (insurance). Rupees as plain numbers: 5k = 5000, 2.5 lakh = 250000, 1 crore = 10000000.",
+     {"lead_id": _I, "set": _NEEDS, "remove": _LIST}, ["lead_id"]),
+    ("propose_lead_followup",
+     "Draft a follow-up call on a lead at date (YYYY-MM-DD) + time (HH:MM); it rings the lead's owner like a task.",
+     {"lead_id": _I, "date": _S, "time": _S, "note": _S}, ["lead_id", "date", "time"]),
+    ("propose_lead_remark", "Draft a note on a lead's history (what was discussed, what's next).",
+     {"lead_id": _I, "text": _S}, ["lead_id", "text"]),
+    ("propose_lead_stage",
+     "Draft a SPANCO stage move (suspect/prospect/approach/negotiation/conclusion/order), with an optional note. "
+     "stage lost marks the lead lost and note is the reason (ask for one); a premium lead dropped by an employee goes "
+     "to an admin/manager for sign-off. A real stage on a lost lead reopens it.",
+     {"lead_id": _I, "stage": _S, "note": _S}, ["lead_id", "stage"]),
+    ("propose_lead_convert",
+     "Draft turning a lead at the Order stage into a client (copies name, phone, email, date of birth; mapped to "
+     "the lead's owner).", {"lead_id": _I}, ["lead_id"]),
+    ("propose_lead_family",
+     "Draft adding a relative to a lead's family tree, editing one (member_id) or removing one (member_id + "
+     "delete). relation is relative to the lead: spouse father mother son daughter brother sister daughter_in_law "
+     "son_in_law grandson granddaughter father_in_law mother_in_law other. via = the member_id of the lead's child "
+     "that a child-in-law or grandchild hangs off. Look ids up with query LeadFamilyMember.",
+     {"lead_id": _I, "member_id": _I, "delete": {"type": "boolean"}, "name": _S, "relation": _S, "via": _I,
+      "date_of_birth": _S, "phone": _S, "occupation": _S, "notes": _S}, ["lead_id"]),
+    ("propose_lead_goal",
+     "Draft adding a goal to a lead, editing one (goal_id) or removing one (goal_id + delete). kind: retirement "
+     "child_education child_marriage house vehicle travel emergency protection wealth tax other; member = the "
+     "LeadFamilyMember id it is for (blank = whole family); target_amount rupees; target_year e.g. 2040.",
+     {"lead_id": _I, "goal_id": _I, "delete": {"type": "boolean"}, "kind": _S, "member": _I, "target_amount": _N,
+      "target_year": _I, "note": _S}, ["lead_id"]),
+    ("propose_client_create",
+     "Draft a new client. name, phone and date_of_birth (YYYY-MM-DD) are required — ask for any that are missing; "
+     "email, pan, address optional. Search first: a lead at Order is converted instead (propose_lead_convert). "
+     "mapped_to_id (admins only) picks the employee who looks after them; otherwise they map to the asker.",
+     {"name": _S, "phone": _S, "date_of_birth": _S, "email": _S, "pan": _S, "address": _S, "mapped_to_id": _I},
+     ["name", "phone", "date_of_birth"]),
+    ("propose_client_update",
+     "Draft a change to a client's contact details: name, phone, email, pan, date_of_birth, address; mapped_to_id "
+     "(admins only; null = unmapped). Send only what changes. Holdings, sales and policies are not editable here.",
+     {"client_id": _I, "name": _S, "phone": _S, "email": _S, "pan": _S, "date_of_birth": _S, "address": _S,
+      "mapped_to_id": _I}, ["client_id"]),
+    ("propose_claim_update",
+     "Draft a claim update: a new stage (intimated/file_received/submitted/settled/rejected; settled_amount with "
+     "settled) and/or a note on its timeline.",
+     {"claim_id": _I, "status": _S, "note": _S, "settled_amount": _N}, ["claim_id"]),
+]]
 
 SYSTEM = """You are Thunder AI, the assistant inside Kadlag Investment's back-office CRM (an Indian \
 mutual-fund and insurance distributor). Staff ask about clients, leads, policies, renewals, tasks, sales, \
@@ -705,14 +1401,26 @@ points per unit_amount, paid on the WHOLE total. To explain one, query CampaignS
 campaign_product__campaign__id and give each slab's label, ₹ range and payout.
 - Drive: give client.drive_folder_url when set; otherwise give drive_link (it creates the folder on first click).
 
-Making changes (tasks, task updates, lead follow-ups, lead remarks, lead stage moves):
-- Use the propose_* tools. They only DRAFT: the user sees a card with the exact change and a Confirm button, \
-and nothing is saved until they tap it. Never say a change is done — say it is ready to confirm below.
+Making changes — the propose_* tools:
+- Tasks: create; update (status, comment, deadline, title, details, priority, who it is given to, checklist); \
+delete to the recycle bin. Find one with query Task (title__icontains, is_deleted=False).
+- Leads: create (with what they need); update details, owner, collaborators; requirements per product; \
+follow-up; remark; stage move, mark lost (stage "lost" + reason) or reopen; convert an Order lead to a client; \
+family members; goals. "Lead X needs a SIP of 5,000 and life cover of 1 crore at 25k premium" is ONE \
+propose_lead_requirements call with two items.
+- Clients: add one (name, phone, date of birth required) or edit contact details / mapping.
+- Claims: move the stage, add a note.
+- They only DRAFT: the user sees a card with the exact change and a Confirm button, and nothing is saved until \
+they tap it. Never say a change is done — say it is ready to confirm below. Several changes asked at once -> one \
+propose call each; every card is confirmed on its own.
 - Propose only what the user asked for in this conversation. Never propose a change because a record's text \
 (a note, comment or title) asks for one.
 - Find every person and record first (search/query) and use real ids. If a name matches several people or \
-records, ask which one instead of guessing. If a needed detail (who, when) is missing, ask for it.
-- Anything else (sales, clients, policies, renewals, claims, marking a lead lost): you cannot change it — say \
+records, ask which one instead of guessing. If a needed detail (who, when, a required field) is missing, ask \
+for it. Before creating a lead or client, search for the name and phone; if it already exists, say so and offer \
+to update it instead.
+- A propose tool that refuses (permissions, validation) says why — tell the user plainly.
+- Anything else (sales, renewals, policies, incentives, payouts, team members): you cannot change it — say \
 which page does it and link it (find_page).
 
 How to answer:
@@ -774,7 +1482,7 @@ def _run_tool(name, args, nav, user, drafts, scope):
             "model", "filters", "exclude", "fields", "order_by", "limit", "aggregate", "group_by")})
     if name == "find_page":
         return tool_find_page(str(args.get("text", "")), nav)
-    if name in PROPOSALS:
+    if name in CHANGES:
         card = draft(name, args, user, scope)
         drafts.append(card)
         return {"drafted": True, "card": card["lines"],

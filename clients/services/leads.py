@@ -19,6 +19,30 @@ from . import followups
 VALID_STAGES = dict(Lead.STAGE_CHOICES)
 
 
+def create_lead(user, *, customer_name, assigned_to, stage=Lead.STAGE_SUSPECT, interests=(), **fields):
+    """Add a lead and log where it entered the pipeline. The app and Thunder AI call this.
+
+    `interests` is [(product, {amount, cover_amount, note})] — only what was
+    captured; nothing is seeded for a lead nobody has qualified.
+    """
+    with transaction.atomic():
+        lead = Lead.objects.create(customer_name=customer_name.strip()[:255], assigned_to=assigned_to,
+                                   created_by=user, stage=stage, **fields)
+        lead.stage_events.create(to_stage=stage, note="Lead created", created_by=user)
+        for product, values in interests:
+            set_interest(lead, product, **values)
+    return lead
+
+
+def set_interest(lead, product, **values):
+    """Add a requirement, or update one — writing only the fields given.
+
+    The app's old screen posted the product alone, and writing every field
+    blanked a requirement's amount whenever the same product was picked again.
+    """
+    return LeadInterest.objects.update_or_create(lead=lead, product=product, defaults=values)[0]
+
+
 def notify_team(lead, actor, title, body):
     """Tell everyone else working this lead what just happened.
 

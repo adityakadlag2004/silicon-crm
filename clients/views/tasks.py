@@ -43,6 +43,8 @@ from ..services.tasks import (
     add_subscriber,
     apply_edit,
     assignee_label,
+    can_delete,
+    can_edit,
     collapse_groups,
     delete_task,
     group_ack_roster,
@@ -93,21 +95,11 @@ def _can_manage_all(request):
 
 
 def _can_edit(request, task):
-    """Creator, assignee, or a manager/admin may edit a task."""
-    if _can_manage_all(request):
-        return True
-    if task.created_by_id == request.user.id:
-        return True
-    return bool(task.assigned_to and task.assigned_to.user_id == request.user.id)
+    return can_edit(request.user, task)
 
 
 def _can_delete(request, task):
-    """Only the person who assigned the task (or a manager/admin) may delete it.
-
-    Assignees can move the task through statuses and comment, but deleting
-    someone else's instruction is not theirs to do.
-    """
-    return _can_manage_all(request) or task.created_by_id == request.user.id
+    return can_delete(request.user, task)
 
 
 def _base_qs():

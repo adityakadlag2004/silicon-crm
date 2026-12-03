@@ -90,7 +90,7 @@ class GroupTaskTests(_Base):
         tasks = self._group(due_date=str(timezone.localdate()), due_time="09:00")
         Task.objects.filter(title="Group job").update(due_alarm_sent_at=timezone.now())
         self._client(self.boss).post(reverse("clients:task_reschedule", args=[tasks[0].pk]),
-                                     data=json.dumps({"date": "2026-12-03"}),
+                                     data=json.dumps({"date": str(timezone.localdate() + timedelta(days=1))}),
                                      content_type="application/json")
         self.assertFalse(Task.objects.filter(title="Group job", due_alarm_sent_at__isnull=False).exists())
 

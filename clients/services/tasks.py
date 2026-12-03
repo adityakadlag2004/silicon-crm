@@ -20,7 +20,23 @@ from datetime import date, timedelta
 from django.urls import reverse
 from django.utils import timezone
 
+from .. import permissions
 from ..models import NotificationPreference, Notification, TaskActivity
+
+
+def can_edit(user, task):
+    """Creator, assignee, or a manager/admin may edit a task (web, app and Thunder AI)."""
+    return (permissions.is_admin_or_manager(user) or task.created_by_id == user.pk
+            or bool(task.assigned_to and task.assigned_to.user_id == user.pk))
+
+
+def can_delete(user, task):
+    """Only whoever assigned the task (or a manager/admin) may delete it.
+
+    Assignees move it through statuses and comment; deleting someone else's
+    instruction is not theirs to do.
+    """
+    return permissions.is_admin_or_manager(user) or task.created_by_id == user.pk
 
 
 def log_activity(task, actor, action, detail=""):

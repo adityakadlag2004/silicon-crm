@@ -6,10 +6,13 @@ and never reach a password hash or push token; the tool loop feeds results
 back and audits every question; everyone can ask, but an employee reads only
 what their own screens show and nobody but an admin reads a salary
 (ScopeTests); it degrades to a message when ANTHROPIC_API_KEY is unset. The Claude client is faked.
+AllRounderTests: tasks, leads (requirements, family, goals, loss, conversion),
+clients and claims are all draftable, each held to the rule its own screen applies.
 
 Run: .venv/bin/python manage.py test clients.test.test_thunder
 """
 import json
+from datetime import date, time
 from types import SimpleNamespace as NS
 from unittest import mock
 
@@ -17,8 +20,9 @@ from django.contrib.auth.models import User
 from django.test import Client as TestClient, TestCase
 from django.urls import reverse
 
-from clients.models import (AuditLog, Client, Employee, InsurancePolicy, Lead, LeadRemark, Product, Sale, Task,
-                            TaskComment)
+from clients.models import (AuditLog, ClaimActivity, Client, ClientMappingAudit, Employee, InsuranceClaim,
+                            InsurancePolicy, Lead, LeadInterest, LeadRemark, Product, Sale, Task, TaskComment,
+                            TaskSubscriber)
 from clients.services import assistant, thunder
 
 ADMIN_NAV = {"is_admin": True, "dashboard_admin": True, "can_approve": True, "can_incentives": True,
@@ -390,3 +394,210 @@ class ScopeTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertTrue(Task.objects.filter(title="For Sana", assigned_to=self.other,
                                             created_by=self.me.user).exists())
+
+
+class AllRounderTests(TestCase):
+    """Everything the screens let a person change, the bot can draft — under the same rules."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = _employee("ar_admin", role="admin", first="Asha")
+        cls.emp = _employee("ar_emp", first="Priya")
+        cls.other = _employee("ar_other", first="Sana")
+        cls.watcher = _employee("ar_watch", first="Tara")
+        cls.sip, _ = Product.objects.get_or_create(code="SIP", defaults={"name": "SIP"})
+        cls.life, _ = Product.objects.get_or_create(code="LIFE_INS", defaults={"name": "Life Insurance"})
+        Product.objects.filter(pk__in=[cls.sip.pk, cls.life.pk]).update(is_active=True, archived_at=None, parent=None)
+        cls.lead = Lead.objects.create(customer_name="Mohan Lal", assigned_to=cls.emp, stage="prospect",
+                                       phone="9800000001")
+
+    def ok(self, user, name, args):
+        card = assistant.draft(name, args, user)
+        return card, assistant.confirm(card["token"], user)
+
+    def refused(self, user, name, args):
+        with self.assertRaises(assistant.ToolError, msg=(name, args)):
+            assistant.draft(name, args, user)
+
+    def test_every_change_tool_is_offered_to_the_model(self):
+        offered = {t["name"] for t in assistant.TOOLS}
+        self.assertEqual(offered - set(assistant.CHANGES), {"search", "client_overview", "query", "find_page"})
+        self.assertTrue(set(assistant.CHANGES) <= offered)
+
+    def test_requirements_from_one_sentence(self):
+        card, done = self.ok(self.emp.user, "propose_lead_requirements", {"lead_id": self.lead.id, "set": [
+            {"product": "sip", "amount": 5000},
+            {"product": "LIFE_INS", "amount": "25,000", "cover_amount": 10000000}]})
+        self.assertIn("Add SIP: ₹5,000 a month", card["lines"])
+        self.assertIn(f"Add {self.life.name}: premium ₹25,000 a year · cover ₹1,00,00,000", card["lines"])
+        self.assertEqual(done["url"], reverse("clients:lead_detail", args=[self.lead.id]))
+        need = {i.product_id: i for i in self.lead.interests.all()}
+        self.assertEqual((need[self.sip.pk].amount, need[self.life.pk].cover_amount), (5000, 10000000))
+        self.assertEqual(self.lead.total_value, 5000 * 12 + 25000)
+
+        # only the keys given change; remove drops a product
+        self.ok(self.emp.user, "propose_lead_requirements", {
+            "lead_id": self.lead.id, "set": [{"product": "LIFE_INS", "note": "Term"}], "remove": ["SIP"]})
+        life = self.lead.interests.get()
+        self.assertEqual((life.product_id, life.amount, life.note), (self.life.pk, 25000, "Term"))
+        self.refused(self.emp.user, "propose_lead_requirements", {"lead_id": self.lead.id, "set": [{"product": "zz"}]})
+        self.refused(self.emp.user, "propose_lead_requirements", {"lead_id": self.lead.id, "remove": ["SIP"]})
+        self.refused(self.emp.user, "propose_lead_requirements",
+                     {"lead_id": self.lead.id, "set": [{"product": "SIP", "amount": -5}]})
+
+    def test_create_a_lead_with_what_it_needs(self):
+        card, done = self.ok(self.emp.user, "propose_lead_create", {
+            "customer_name": "Neha Joshi", "phone": "98000 00001", "city": "Pune",
+            "requirements": [{"product": "SIP", "amount": 3000}]})
+        self.assertIn("Owner: Priya", card["lines"])
+        self.assertIn(f"⚠ Same phone as lead Mohan Lal (#{self.lead.id})", card["lines"])
+        lead = Lead.objects.get(customer_name="Neha Joshi")
+        self.assertEqual((lead.assigned_to, lead.stage, lead.city, lead.created_by),
+                         (self.emp, "suspect", "Pune", self.emp.user))
+        self.assertEqual(lead.interests.get().amount, 3000)
+        self.assertTrue(lead.stage_events.filter(to_stage="suspect", note="Lead created").exists())
+
+        self.refused(self.emp.user, "propose_lead_create", {"customer_name": "X", "assigned_to_id": self.other.id})
+        self.refused(self.emp.user, "propose_lead_create", {"customer_name": "X", "email": "not-an-email"})
+        self.ok(self.admin.user, "propose_lead_create", {"customer_name": "For Sana", "assigned_to_id": self.other.id,
+                                                         "collaborator_ids": [self.emp.id, self.other.id]})
+        lead = Lead.objects.get(customer_name="For Sana")
+        self.assertEqual((lead.assigned_to, list(lead.collaborators.all())), (self.other, [self.emp]))
+
+    def test_update_a_lead(self):
+        lead = Lead.objects.create(customer_name="Old Name", assigned_to=self.emp)
+        card, _ = self.ok(self.emp.user, "propose_lead_update", {"lead_id": lead.id, "city": "Nashik",
+                                                                 "income": 90000, "date_of_birth": "1980-05-06"})
+        self.assertIn("City: — → Nashik", card["lines"])
+        lead.refresh_from_db()
+        self.assertEqual((lead.city, lead.income, lead.date_of_birth), ("Nashik", 90000, date(1980, 5, 6)))
+        self.refused(self.emp.user, "propose_lead_update", {"lead_id": lead.id, "city": "Nashik"})  # no change
+        self.refused(self.emp.user, "propose_lead_update", {"lead_id": lead.id, "assigned_to_id": self.other.id})
+        self.refused(self.emp.user, "propose_lead_update", {"lead_id": lead.id, "date_of_birth": "2999-01-01"})
+        self.refused(self.other.user, "propose_lead_update", {"lead_id": lead.id, "city": "Pune"})  # not theirs
+
+        card, _ = self.ok(self.admin.user, "propose_lead_update", {"lead_id": lead.id, "assigned_to_id": self.other.id})
+        self.assertIn("Owner: Priya → Sana", card["lines"])
+        lead.refresh_from_db()
+        self.assertEqual(lead.assigned_to, self.other)
+
+    def test_lost_needs_a_reason_and_premium_needs_sign_off(self):
+        big = Lead.objects.create(customer_name="Big Fish", assigned_to=self.emp, stage="negotiation")
+        LeadInterest.objects.create(lead=big, product=self.life, amount=600000)
+        self.refused(self.emp.user, "propose_lead_stage", {"lead_id": big.id, "stage": "lost"})
+        card, done = self.ok(self.emp.user, "propose_lead_stage",
+                             {"lead_id": big.id, "stage": "lost", "note": "Went with LIC"})
+        self.assertIn("sign off", card["lines"][-1])
+        big.refresh_from_db()
+        self.assertTrue(big.loss_requested_at and not big.is_discarded)
+        self.refused(self.emp.user, "propose_lead_stage", {"lead_id": big.id, "stage": "lost", "note": "again"})
+
+        self.ok(self.admin.user, "propose_lead_stage", {"lead_id": big.id, "stage": "lost", "note": "Agreed"})
+        big.refresh_from_db()
+        self.assertEqual((big.is_discarded, big.lost_reason), (True, "Agreed"))
+
+        card, _ = self.ok(self.emp.user, "propose_lead_stage", {"lead_id": big.id, "stage": "negotiation"})
+        self.assertEqual(card["title"], "Reopen lead")
+        big.refresh_from_db()
+        self.assertFalse(big.is_discarded)
+
+    def test_convert_an_order_lead(self):
+        self.refused(self.emp.user, "propose_lead_convert", {"lead_id": self.lead.id})  # still a prospect
+        won = Lead.objects.create(customer_name="Won Deal", assigned_to=self.emp, stage="order", phone="9822222222")
+        _, done = self.ok(self.emp.user, "propose_lead_convert", {"lead_id": won.id})
+        won.refresh_from_db()
+        self.assertEqual((won.converted_client.name, won.converted_client.mapped_to), ("Won Deal", self.emp))
+        self.assertEqual(done["url"], reverse("clients:client_profile", args=[won.converted_client_id]))
+        self.refused(self.emp.user, "propose_lead_convert", {"lead_id": won.id})  # only once
+
+    def test_family_and_goals_go_through_the_lead_page_forms(self):
+        card, _ = self.ok(self.emp.user, "propose_lead_family", {"lead_id": self.lead.id, "name": "Aarav",
+                                                                 "relation": "son", "date_of_birth": "2015-04-01"})
+        self.assertIn("Relation: Son", card["lines"])
+        son = self.lead.family_members.get()
+        self.refused(self.emp.user, "propose_lead_family", {"lead_id": self.lead.id, "name": "X", "relation": "cousin"})
+
+        self.ok(self.emp.user, "propose_lead_family", {"lead_id": self.lead.id, "member_id": son.id,
+                                                       "occupation": "Student"})
+        son.refresh_from_db()
+        self.assertEqual((son.name, son.relation, son.occupation), ("Aarav", "son", "Student"))
+
+        card, _ = self.ok(self.emp.user, "propose_lead_goal", {
+            "lead_id": self.lead.id, "kind": "child_education", "member": son.id,
+            "target_amount": 2500000, "target_year": 2033})
+        self.assertIn("For: Aarav (Son)", card["lines"])
+        goal = self.lead.goals.get()
+        self.assertEqual((goal.member, goal.target_amount), (son, 2500000))
+        stranger = Lead.objects.create(customer_name="Other", assigned_to=self.emp).family_members.create(
+            name="Not Family", relation="son")
+        self.refused(self.emp.user, "propose_lead_goal", {"lead_id": self.lead.id, "kind": "house",
+                                                          "member": stranger.id})
+        self.ok(self.emp.user, "propose_lead_goal", {"lead_id": self.lead.id, "goal_id": goal.id, "delete": True})
+        self.assertFalse(self.lead.goals.exists())
+
+    def test_tasks_are_editable_and_deletable_by_the_screens_rules(self):
+        task = Task.objects.create(title="Call back", assigned_to=self.emp, created_by=self.admin.user,
+                                   due_date=date(2030, 3, 1), due_time=time(11, 0))
+        TaskSubscriber.objects.create(task=task, user=self.watcher.user)
+
+        self.ok(self.emp.user, "propose_task_update", {"task_id": task.id, "title": "Call Mohan back",
+                                                       "priority": "high", "due_date": "2030-03-04"})
+        task.refresh_from_db()
+        self.assertEqual((task.title, task.priority, task.due_date, task.due_time),
+                         ("Call Mohan back", "high", date(2030, 3, 4), time(11, 0)))  # the time stays
+
+        # a watcher may comment, not change it
+        self.ok(self.watcher.user, "propose_task_update", {"task_id": task.id, "comment": "Seen"})
+        self.assertTrue(TaskComment.objects.filter(task=task, body="Seen").exists())
+        self.refused(self.watcher.user, "propose_task_update", {"task_id": task.id, "status": "completed"})
+
+        card, _ = self.ok(self.admin.user, "propose_task_update", {"task_id": task.id, "assignee_ids": [self.other.id],
+                                                                   "checklist": ["Dial", "Log outcome"]})
+        self.assertIn("Assigned to: Priya → Sana", card["lines"])
+        task.refresh_from_db()
+        self.assertEqual(task.assigned_to, self.other)  # the same row, handed on
+        self.assertEqual(list(task.checklist_items.values_list("title", flat=True)), ["Dial", "Log outcome"])
+
+        self.refused(self.other.user, "propose_task_delete", {"task_id": task.id})  # the assignee can't
+        _, done = self.ok(self.admin.user, "propose_task_delete", {"task_id": task.id})
+        task.refresh_from_db()
+        self.assertTrue(task.is_deleted)
+        self.assertNotIn("url", done)  # the app reads a null url as the text "null"
+
+    def test_clients_add_and_edit(self):
+        self.refused(self.emp.user, "propose_client_create", {"name": "Ravi Kumar", "phone": "9811111111"})  # no DOB
+        _, done = self.ok(self.emp.user, "propose_client_create", {"name": "Ravi Kumar", "phone": "9811111111",
+                                                                  "date_of_birth": "1985-02-03"})
+        client = Client.objects.get(name="Ravi Kumar")
+        self.assertEqual((client.mapped_to, client.date_of_birth), (self.emp, date(1985, 2, 3)))
+        self.refused(self.emp.user, "propose_client_create", {"name": "Dup", "phone": "+91 98111 11111",
+                                                              "date_of_birth": "1985-02-03"})
+        self.refused(self.emp.user, "propose_client_create", {"name": "X", "phone": "9833333333",
+                                                              "date_of_birth": "1985-02-03",
+                                                              "mapped_to_id": self.other.id})
+
+        theirs = Client.objects.create(name="Not Mine", mapped_to=self.other)
+        self.refused(self.emp.user, "propose_client_update", {"client_id": theirs.id, "email": "a@b.com"})
+        self.ok(self.emp.user, "propose_client_update", {"client_id": client.id, "email": "ravi@example.com",
+                                                         "pan": "abcde1234f"})
+        client.refresh_from_db()
+        self.assertEqual((client.email, client.pan, client.edited_by), ("ravi@example.com", "ABCDE1234F", self.emp))
+        self.refused(self.emp.user, "propose_client_update", {"client_id": client.id, "pan": "123"})
+        self.refused(self.emp.user, "propose_client_update", {"client_id": client.id, "mapped_to_id": self.other.id})
+
+        self.ok(self.admin.user, "propose_client_update", {"client_id": client.id, "mapped_to_id": self.other.id})
+        client.refresh_from_db()
+        self.assertEqual(client.mapped_to, self.other)
+        self.assertTrue(ClientMappingAudit.objects.filter(client=client, new_employee=self.other).exists())
+
+    def test_claims_move_stage_and_take_notes(self):
+        policy = InsurancePolicy.objects.create(client=Client.objects.create(name="Claimant"), policy_number="HL1",
+                                                insurer="Star", insurance_type="health")
+        claim = InsuranceClaim.objects.create(policy=policy)
+        self.refused(self.emp.user, "propose_claim_update", {"claim_id": claim.id, "settled_amount": 5})
+        card, _ = self.ok(self.emp.user, "propose_claim_update", {"claim_id": claim.id, "status": "settled",
+                                                                  "settled_amount": 40000, "note": "Cheque in"})
+        self.assertIn("Stage: Intimated → Settled", card["lines"])
+        claim.refresh_from_db()
+        self.assertEqual((claim.status, claim.settled_amount), ("settled", 40000))
+        self.assertTrue(ClaimActivity.objects.filter(claim=claim, detail__contains="Cheque in").exists())

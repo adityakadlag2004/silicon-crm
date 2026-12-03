@@ -27,6 +27,7 @@ from ..models import (
 )
 from ..services import incentives as _incentives
 from ..services import calls as calls_service
+from ..services import clients as client_service
 from ..services import sales as sales_service
 from ..templatetags.custom_filters import compact_inr
 from ..utils.phone_utils import digits10
@@ -1158,7 +1159,6 @@ def app_notifications_read(request):
 
 # ── Screen 9: Leads pipeline (SPANCO) ────────────────────────────────────────
 
-from django.db import transaction  # noqa: E402
 
 from ..models import Lead, LeadInterest, LeadStageEvent, Task  # noqa: E402
 from ..services import followups as followups_service  # noqa: E402
@@ -1459,24 +1459,18 @@ def app_lead_create(request):
         except InvalidOperation:
             return None
 
-    with transaction.atomic():
-        lead = Lead.objects.create(
-            customer_name=name[:255],
-            phone=str(body.get("phone") or "").strip()[:20],
-            email=str(body.get("email") or "").strip()[:254],
-            income=_opt_decimal("income"),
-            expenses=_opt_decimal("expenses"),
-            notes=str(body.get("notes") or "").strip(),
-            assigned_to=assigned,
-            created_by=request.user,
-            stage=stage,
-        )
-        lead.stage_events.create(to_stage=stage, note="Lead created", created_by=request.user)
-        # Products this lead needs — picked per lead, never seeded for them.
-        for pid in body.get("product_ids") or []:
-            product = Product.objects.selectable().main().filter(pk=pid).first()
-            if product:
-                LeadInterest.objects.get_or_create(lead=lead, product=product)
+    # Products this lead needs — picked per lead, never seeded for them.
+    products = Product.objects.selectable().main().filter(pk__in=[
+        p for p in body.get("product_ids") or [] if str(p).isdigit()])
+    lead = lead_service.create_lead(
+        request.user, customer_name=name, assigned_to=assigned, stage=stage,
+        interests=[(p, {}) for p in products],
+        phone=str(body.get("phone") or "").strip()[:20],
+        email=str(body.get("email") or "").strip()[:254],
+        income=_opt_decimal("income"),
+        expenses=_opt_decimal("expenses"),
+        notes=str(body.get("notes") or "").strip(),
+    )
     return JsonResponse({"ok": True, "id": lead.id})
 
 
@@ -1538,9 +1532,7 @@ def app_lead_interest(request, lead_id):
     if "note" in body:
         defaults["note"] = str(body.get("note") or "").strip()[:255]
 
-    interest, _created = LeadInterest.objects.update_or_create(
-        lead=lead, product=product, defaults=defaults,
-    )
+    interest = lead_service.set_interest(lead, product, **defaults)
     return JsonResponse({"ok": True, "id": interest.id})
 
 
@@ -2195,57 +2187,15 @@ def app_team_reset_password(request, employee_id):
 @login_required
 @require_POST
 def app_client_create(request):
-    """Create a client. Mirrors the web add form: name + phone required.
-    Employees' clients map to themselves; admins may pick anyone or leave
-    unmapped."""
-    emp = _emp(request)
-    is_admin = _is_admin(request)
+    """Create a client (`services.clients` holds the rules, shared with Thunder AI)."""
     try:
         body = json.loads(request.body.decode("utf-8"))
     except Exception:
         return JsonResponse({"ok": False, "error": "Invalid payload."}, status=400)
-
-    name = str(body.get("name") or "").strip()
-    phone = str(body.get("phone") or "").strip()
-    if not name:
-        return JsonResponse({"ok": False, "error": "Client name is required."}, status=400)
-    if not phone:
-        return JsonResponse({"ok": False, "error": "Phone number is required."}, status=400)
-
-    from ..forms import validate_dob, validate_pan
-    from django.core.exceptions import ValidationError as _VErr
     try:
-        pan = validate_pan(body.get("pan"))
-        # Mandatory here as well as on the web form: guarding only the
-        # browser would let every phone-added client skip it, which is the
-        # whole of the rule. Old clients keep their blank and are filled in
-        # on KYC Issues.
-        dob = validate_dob(body.get("date_of_birth"))
-    except _VErr as e:
-        return JsonResponse({"ok": False, "error": e.messages[0]}, status=400)
-
-    digits = digits10(phone)
-    if len(digits) >= 10 and Client.objects.filter(phone__endswith=digits).exists():
-        return JsonResponse({"ok": False, "error": "A client with this phone number already exists."}, status=400)
-
-    mapped_to = emp
-    if is_admin:
-        raw = body.get("mapped_to_id")
-        if raw in (None, "", 0):
-            mapped_to = None
-        else:
-            mapped_to = Employee.objects.filter(pk=raw, active=True).first()
-
-    client = Client.objects.create(
-        name=name[:255],
-        phone=phone[:15],
-        email=str(body.get("email") or "").strip()[:254] or None,
-        pan=pan,
-        address=str(body.get("address") or "").strip() or None,
-        date_of_birth=dob,
-        mapped_to=mapped_to,
-        status="Mapped" if mapped_to else "Unmapped",
-    )
+        client = client_service.create_client(request.user, body)
+    except ValueError as e:
+        return JsonResponse({"ok": False, "error": str(e)}, status=400)
     return JsonResponse({"ok": True, "id": client.id})
 
 

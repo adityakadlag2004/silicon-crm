@@ -1168,19 +1168,34 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   `HIDDEN_MODELS` are the only things it can't read: password hashes, push
   tokens and device diagnostics.
 - **It changes things only on a person's Confirm** (owner's call,
-  2026-11-30). Five `propose_*` tools draft: create a task, update a task
-  (status / comment / due date), lead follow-up, lead remark, lead stage
-  move. A draft is validated against the database and shown as a card built
-  from database values, not the model's words. It is sealed in a signed
+  2026-11-30). A draft is validated against the database and shown as a card
+  built from database values, not the model's words. It is sealed in a signed
   token (`django.core.signing`): one person, one hour, one use, the last via
   `cache.add`. `thunder_act` (and `/api/app/thunder/act/`) saves it through
-  the shared services, so rings, notifications and history all happen; each
-  save is an `assistant.act` AuditLog row. Nothing else is writable. Sales,
-  clients, policies and marking a lead lost stay on their own pages.
+  the shared services inside one transaction, so rings, notifications and
+  history all happen; each save is an `assistant.act` AuditLog row.
+- **It is an all-rounder** (owner's call, 2026-12-03). `assistant.CHANGES`
+  maps each `propose_*` tool to its draft + save pair: tasks (create; edit
+  any field incl. assignees and checklist via `apply_edit`; status; comment;
+  delete to the bin), leads (create with requirements; edit details, owner,
+  collaborators; requirements by product name; follow-up; remark; stage,
+  lost, reopen; convert; family members and goals through the lead page's
+  own ModelForms), clients (add; edit contact details / mapping via
+  `reassign_to`) and claims (stage, note). A new action is one entry in
+  `CHANGES` + one row in the tool table; the web and app cards are generic.
+- **Each action keeps its own screen's rule**: `tasks.can_edit` /
+  `can_delete` (the views call the same functions), only an admin/manager
+  hands a lead to someone else, an employee edits only clients mapped to
+  them, a premium lead's loss still goes for sign-off through `mark_lost`.
+  **Sales, renewals, policies, incentives and payouts stay off** — every
+  field on those forms moves money or points.
+- A save result never carries `"url": None`: Android's `optString` reads a
+  JSON null as the text "null" and draws an Open button to it. Leave the key out.
 - **Task create and comment have one implementation**:
   `services.tasks.create_task` and `add_comment`, called by the web view,
   the app API and the bot. The web and app each carried a copy until
-  2026-11-30.
+  2026-11-30. Likewise `services.leads.create_lead` / `set_interest` (app +
+  bot) and `services.clients.create_client` (app + bot).
 - **Everyone can ask; each person reads what their own screens show**
   (`assistant.Scope`, owner's call 2026-12-01). Admins read everything;
   managers everything but `SECRET_FIELDS` (salary); an employee reads
