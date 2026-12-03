@@ -1194,8 +1194,13 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   flags a possible double entry (`find_duplicate` / `duplicate_renewal`)
   rather than blocking it. Booked through `finalize_new_sale` (a non-admin's
   sale still waits for approval) and `insurance_sync.book_renewal` (shared
-  with the app). A new action is one entry in `CHANGES` + one row in the tool
-  table; the web and app cards are generic.
+  with the app). **A new client is mapped to whoever adds it** — an admin
+  too, unless they name someone or say unmapped (the app keeps its own picker,
+  so this default lives in the bot, not `new_client_fields`). **A SIP/Lumpsum
+  sale said with a new client rides on the client's card** (`sales`): the
+  client has no id until Confirm, and one Confirm books both or neither — a
+  sale that fails rolls the client back. A new action is one entry in
+  `CHANGES` + one row in the tool table; the web and app cards are generic.
 - **Each action keeps its own screen's rule**: `tasks.can_edit` /
   `can_delete` (the views call the same functions), only an admin/manager
   hands a lead to someone else, an employee edits only clients mapped to

@@ -1081,14 +1081,26 @@ def propose_client_create(args, scope):
         _employee(args["mapped_to_id"])
     data = {k: args[k] for k in ("name", "phone", "email", "pan", "date_of_birth", "address", "mapped_to_id")
             if k in args}
+    me = permissions.get_employee(scope.user)
+    if "mapped_to_id" not in data and me:
+        # Whoever adds a client looks after it — an admin too, unless they name
+        # someone (or say unmapped: an explicit null). The app keeps its own picker.
+        data["mapped_to_id"] = me.pk
     try:
         f = client_service.new_client_fields(scope.user, data)
     except ValueError as exc:
         raise ToolError(str(exc))
+    # A sale mentioned with the client rides on this card: the client has no id
+    # until Confirm, and one Confirm books both or neither.
+    sales = [_sale_draft(item, scope) for item in args.get("sales") or []]
     lines = ([f"Name: {f['name']}", f"Phone: {f['phone']}", f"Date of birth: {_show(f['date_of_birth'])}"]
              + [f"{k.title()}: {f[k]}" for k in ("email", "address") if f[k]] + ([f"PAN: {f['pan']}"] if f["pan"] else [])
-             + [f"Mapped to: {f['mapped_to'] or 'nobody (unmapped)'}"] + _same_phone(f["phone"], scope))
-    return {"data": data}, "Add client", lines
+             + [f"Mapped to: {f['mapped_to'] or 'nobody (unmapped)'}"]
+             + [f"{p.name} sale: {_show(amt)}{' a month' if p.code == 'SIP' else ''} · {_show(on)} · "
+                f"credited to {emp}" for _, (p, amt, on, emp) in sales]
+             + ([_approval(scope.user)] if sales else []) + _same_phone(f["phone"], scope))
+    title = "Add client" + (f" + {len(sales)} sale{'s' if len(sales) > 1 else ''}" if sales else "")
+    return {"data": data, "sales": [plain for plain, _ in sales]}, title, lines
 
 
 def apply_client_create(a, user):
@@ -1098,7 +1110,9 @@ def apply_client_create(a, user):
         client = client_service.create_client(user, a["data"])
     except ValueError as exc:
         raise ToolError(str(exc))
-    return {"message": f"Client {client.name} added (#{client.pk})", "url": _link("Client", client.pk)}
+    booked = [_booked(_book_sale(client, s, user)) for s in a.get("sales", [])]
+    return {"message": "; ".join([f"Client {client.name} added (#{client.pk})"] + booked),
+            "url": _link("Client", client.pk)}
 
 
 def propose_client_update(args, scope):
@@ -1243,50 +1257,79 @@ def _sale_elsewhere(product):
             f"tell the user exactly that and link Add Sale: {reverse('clients:add_sale')}")
 
 
-def propose_sale(args, scope):
-    from ..models import Product, Sale
-    from . import sales as sales_service
+def _sale_draft(item, scope):
+    """One SIP/Lumpsum sale, checked -> (what the token carries, (product, amount, date, employee))."""
+    from ..models import Product
 
-    client = _get("Client", args.get("client_id"), "client", scope)
-    product = _product(args.get("product"))
+    if not isinstance(item, dict):
+        raise ToolError("each sale is an object: {product, amount, date, employee_id}")
+    product = _product(item.get("product"))
     if product.code not in SALE_CODES:
         raise ToolError(_sale_elsewhere(product))
     if product.children.filter(is_active=True, archived_at__isnull=True,
                                domain__in=[Product.DOMAIN_SALE, Product.DOMAIN_BOTH]).exists():
         raise ToolError(f"{product.name} has plans to pick from — book it on Add Sale: {reverse('clients:add_sale')}")
-    amount = _amount(args.get("amount"), "amount")
-    on = _day(args.get("date"), "date") or timezone.localdate()
+    amount = _amount(item.get("amount"), "amount")
+    on = _day(item.get("date"), "date") or timezone.localdate()
     if on > timezone.localdate():
         raise ToolError("a sale can't be dated in the future")
-    emp = _credited(args, scope, "sale")
-    sale = Sale(client=client, employee=emp, product=product.name, product_ref=product, amount=amount, date=on)
-    monthly = product.code == "SIP"
-    lines = [_client_line(client), f"{product.name}: {_show(amount)}" + (" a month" if monthly else ""),
-             f"Sale date: {_show(on)}", f"Credited to: {emp}",
-             "Approved as soon as you confirm" if permissions.is_admin(scope.user)
-             else "Goes to an admin for approval"]
-    dup = sales_service.find_duplicate(sale)
+    emp = _credited(item, scope, "sale")
+    return ({"product_id": product.pk, "amount": str(amount), "date": on.isoformat(), "employee_id": emp.pk},
+            (product, amount, on, emp))
+
+
+def _money_line(product, amount):
+    return f"{product.name}: {_show(amount)}" + (" a month" if product.code == "SIP" else "")
+
+
+def _approval(user):
+    return "Approved as soon as you confirm" if permissions.is_admin(user) else "Goes to an admin for approval"
+
+
+def _book_sale(client, s, user):
+    """Book a drafted sale through the same path as the Add Sale screens."""
+    from ..models import Employee, Product, Sale
+    from . import sales as sales_service
+
+    product = Product.objects.filter(pk=s["product_id"]).first()
+    emp = Employee.objects.filter(pk=s["employee_id"], active=True).first()
+    if not (product and emp):
+        raise ToolError("The product or employee on this draft is gone — ask again.")
+    sale = Sale(client=client, employee=emp, product=product.name, product_ref=product,
+                amount=Decimal(s["amount"]), date=_day(s["date"]))
+    sales_service.finalize_new_sale(sale, user, auto_approve=permissions.is_admin(user))
+    return sale
+
+
+def _booked(sale):
+    from ..models import Sale
+
+    state = "approved" if sale.status == Sale.STATUS_APPROVED else "waiting for approval"
+    return f"{sale.product} sale of {_show(sale.amount)} booked — {state}"
+
+
+def propose_sale(args, scope):
+    from ..models import Sale
+    from . import sales as sales_service
+
+    client = _get("Client", args.get("client_id"), "client", scope)
+    plain, (product, amount, on, emp) = _sale_draft(args, scope)
+    lines = [_client_line(client), _money_line(product, amount), f"Sale date: {_show(on)}",
+             f"Credited to: {emp}", _approval(scope.user)]
+    dup = sales_service.find_duplicate(Sale(client=client, product=product.name, amount=amount, date=on))
     if dup:
         lines.append(f"⚠ {client.name} already has a {dup.product} sale of {_show(dup.amount)} on "
                      f"{_show(dup.date)} ({dup.get_status_display()}) — confirm only if this is a second sale")
-    return ({"client_id": client.pk, "product_id": product.pk, "amount": str(amount), "date": on.isoformat(),
-             "employee_id": emp.pk}, f"Book {product.name} sale", lines)
+    return {"client_id": client.pk, **plain}, f"Book {product.name} sale", lines
 
 
 def apply_sale(a, user):
-    from ..models import Client, Employee, Product, Sale
-    from . import sales as sales_service
+    from ..models import Client
 
-    client, product = Client.objects.filter(pk=a["client_id"]).first(), Product.objects.filter(pk=a["product_id"]).first()
-    emp = Employee.objects.filter(pk=a["employee_id"], active=True).first()
-    if not (client and product and emp):
-        raise ToolError("The client, product or employee on this draft is gone — ask again.")
-    sale = Sale(client=client, employee=emp, product=product.name, product_ref=product,
-                amount=Decimal(a["amount"]), date=_day(a["date"]))
-    sales_service.finalize_new_sale(sale, user, auto_approve=permissions.is_admin(user))
-    state = "approved" if sale.status == Sale.STATUS_APPROVED else "waiting for approval"
-    return {"message": f"{product.name} sale of {_show(sale.amount)} for {client.name} booked — {state}",
-            "url": _link("Client", client.pk)}
+    client = Client.objects.filter(pk=a["client_id"]).first()
+    if client is None:
+        raise ToolError("That client no longer exists.")
+    return {"message": f"{client.name}: {_booked(_book_sale(client, a, user))}", "url": _link("Client", client.pk)}
 
 
 def _renewal_product(raw, policy):
@@ -1552,8 +1595,13 @@ TOOLS = [
     ("propose_client_create",
      "Draft a new client. name, phone and date_of_birth (YYYY-MM-DD) are required — ask for any that are missing; "
      "email, pan, address optional. Search first: a lead at Order is converted instead (propose_lead_convert). "
-     "mapped_to_id (admins only) picks the employee who looks after them; otherwise they map to the asker.",
-     {"name": _S, "phone": _S, "date_of_birth": _S, "email": _S, "pan": _S, "address": _S, "mapped_to_id": _I},
+     "The client is mapped to whoever adds it; mapped_to_id (admins only) names someone else, null = unmapped. "
+     "sales: SIP/Lumpsum sales mentioned with the new client, booked on the same Confirm — same rules as "
+     "propose_sale (amount: SIP monthly instalment / Lumpsum invested; date defaults to today; employee_id only "
+     "when credited to someone other than the asker).",
+     {"name": _S, "phone": _S, "date_of_birth": _S, "email": _S, "pan": _S, "address": _S, "mapped_to_id": _I,
+      "sales": {"type": "array", "items": {"type": "object", "required": ["product", "amount"], "properties": {
+          "product": _S, "amount": _N, "date": _S, "employee_id": _I}}}},
      ["name", "phone", "date_of_birth"]),
     ("propose_client_update",
      "Draft a change to a client's contact details: name, phone, email, pan, date_of_birth, address; mapped_to_id "
@@ -1620,7 +1668,10 @@ delete to the recycle bin. Find one with query Task (title__icontains, is_delete
 follow-up; remark; stage move, mark lost (stage "lost" + reason) or reopen; convert an Order lead to a client; \
 family members; goals. "Lead X needs a SIP of 5,000 and life cover of 1 crore at 25k premium" is ONE \
 propose_lead_requirements call with two items.
-- Clients: add one (name, phone, date of birth required) or edit contact details / mapping.
+- Clients: add one (name, phone, date of birth required; email, PAN, address optional) or edit contact details / \
+mapping. A new client is mapped to whoever adds it unless an admin names someone. A SIP/Lumpsum sale mentioned \
+with a NEW client goes in propose_client_create's sales — never a separate propose_sale (the client has no id \
+until Confirm).
 - Claims: move the stage, add a note.
 - Sale or renewal? Bought, sold, invested, a new policy = a SALE. Paid, renewed, collected the premium on a policy \
 they already hold = a RENEWAL. If it is genuinely unclear, ask.

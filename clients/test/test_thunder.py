@@ -21,6 +21,7 @@ from unittest import mock
 from django.contrib.auth.models import User
 from django.test import Client as TestClient, TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from clients.models import (AuditLog, ClaimActivity, Client, ClientMappingAudit, Employee, InsuranceClaim,
                             InsurancePolicy, Lead, LeadInterest, LeadRemark, Product, Renewal, Sale, Task,
@@ -714,3 +715,42 @@ class BookingTests(TestCase):
             "premium_amount": 9000, "renewal_date": "2026-11-01", "frequency": "yearly"})
         self.assertIn("Policy: NEW-1 — new on the Insurance Tracker", card["lines"])
         self.assertTrue(InsurancePolicy.objects.filter(client=self.client_, policy_number="NEW-1").exists())
+
+    def test_a_new_client_is_mapped_to_whoever_adds_it(self):
+        dob = {"date_of_birth": "1985-02-03"}
+        self.ok(self.admin.user, "propose_client_create", {"name": "Admin Added", "phone": "9811111111", **dob})
+        self.ok(self.admin.user, "propose_client_create", {"name": "For Sana", "phone": "9822222222",
+                                                           "mapped_to_id": self.other.id, **dob})
+        self.ok(self.admin.user, "propose_client_create", {"name": "Nobody's", "phone": "9833333333",
+                                                           "mapped_to_id": None, **dob})
+        self.assertEqual([Client.objects.get(name=n).mapped_to for n in ("Admin Added", "For Sana", "Nobody's")],
+                         [self.admin, self.other, None])
+
+    def test_a_new_client_and_its_sales_are_one_confirm(self):
+        card, done = self.ok(self.emp.user, "propose_client_create", {
+            "name": "Neha Joshi", "phone": "9844444444", "date_of_birth": "1990-01-01", "email": "neha@example.com",
+            "sales": [{"product": "SIP", "amount": 5000}, {"product": "lump sum", "amount": 100000}]})
+        today = f"{timezone.localdate():%d %b %Y}"
+        self.assertEqual(card["title"], "Add client + 2 sales")
+        self.assertIn("Mapped to: Priya", card["lines"])
+        self.assertIn(f"SIP sale: ₹5,000 a month · {today} · credited to Priya", card["lines"])
+        self.assertIn("Goes to an admin for approval", card["lines"])
+        client = Client.objects.get(name="Neha Joshi")
+        sales = {s.product_ref_id: s for s in client.sales.all()}
+        self.assertEqual((sales[self.sip.pk].amount, sales[self.sip.pk].status, sales[self.sip.pk].employee),
+                         (5000, "pending", self.emp))
+        self.assertEqual(sales[self.lumpsum.pk].amount, 100000)
+        self.assertIn("SIP sale of ₹5,000 booked — waiting for approval", done["message"])
+
+        # a sale the bot can't book refuses the whole card
+        self.refused(self.emp.user, "propose_client_create", {
+            "name": "Half", "phone": "9855555555", "date_of_birth": "1990-01-01",
+            "sales": [{"product": "Life Insurance", "amount": 50000}]})
+        # and a sale that fails at Confirm takes the client back with it
+        card = assistant.draft("propose_client_create", {
+            "name": "Rolled Back", "phone": "9866666666", "date_of_birth": "1990-01-01",
+            "sales": [{"product": "SIP", "amount": 1000, "employee_id": self.other.id}]}, self.admin.user)
+        Employee.objects.filter(pk=self.other.pk).update(active=False)
+        with self.assertRaises(assistant.ToolError):
+            assistant.confirm(card["token"], self.admin.user)
+        self.assertFalse(Client.objects.filter(name__in=["Half", "Rolled Back"]).exists())
