@@ -8,6 +8,8 @@ what their own screens show and nobody but an admin reads a salary
 (ScopeTests); it degrades to a message when ANTHROPIC_API_KEY is unset. The Claude client is faked.
 AllRounderTests: tasks, leads (requirements, family, goals, loss, conversion),
 clients and claims are all draftable, each held to the rule its own screen applies.
+BookingTests: SIP/Lumpsum sales and renewals, client + amount first on the card,
+double entries flagged, other products sent to Add Sale with what it needs.
 
 Run: .venv/bin/python manage.py test clients.test.test_thunder
 """
@@ -21,8 +23,9 @@ from django.test import Client as TestClient, TestCase
 from django.urls import reverse
 
 from clients.models import (AuditLog, ClaimActivity, Client, ClientMappingAudit, Employee, InsuranceClaim,
-                            InsurancePolicy, Lead, LeadInterest, LeadRemark, Product, Sale, Task, TaskComment,
-                            TaskSubscriber)
+                            InsurancePolicy, Lead, LeadInterest, LeadRemark, Product, Renewal, Sale, Task,
+                            TaskComment, TaskSubscriber)
+from clients.services import insurance_sync
 from clients.services import assistant, thunder
 
 ADMIN_NAV = {"is_admin": True, "dashboard_admin": True, "can_approve": True, "can_incentives": True,
@@ -601,3 +604,113 @@ class AllRounderTests(TestCase):
         claim.refresh_from_db()
         self.assertEqual((claim.status, claim.settled_amount), ("settled", 40000))
         self.assertTrue(ClaimActivity.objects.filter(claim=claim, detail__contains="Cheque in").exists())
+
+
+class BookingTests(TestCase):
+    """SIP/Lumpsum sales and renewals: the card names the client and the amount, Confirm books it."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = _employee("bk_admin", role="admin", first="Asha")
+        cls.emp = _employee("bk_emp", first="Priya")
+        cls.other = _employee("bk_other", first="Sana")
+        products = {}
+        for code, name, domain in (("SIP", "SIP", "sale"), ("LUMSUM", "Lumsum", "sale"),
+                                   ("LIFE_INS", "Life Insurance", "both"), ("HEALTH_INS", "Health Insurance", "both")):
+            products[code], _ = Product.objects.get_or_create(code=code, defaults={"name": name})
+            Product.objects.filter(pk=products[code].pk).update(is_active=True, archived_at=None, parent=None,
+                                                                domain=domain)
+        cls.sip, cls.lumpsum, cls.health = products["SIP"], products["LUMSUM"], products["HEALTH_INS"]
+        cls.client_ = Client.objects.create(name="Kiran Desai", phone="9876543210", mapped_to=cls.emp)
+        cls.policy = InsurancePolicy.objects.create(client=cls.client_, policy_number="HL778899", insurer="Star",
+                                                    insurance_type="health")
+
+    def ok(self, user, name, args):
+        card = assistant.draft(name, args, user)
+        return card, assistant.confirm(card["token"], user)
+
+    def refused(self, user, name, args):
+        with self.assertRaises(assistant.ToolError, msg=(name, args)) as e:
+            assistant.draft(name, args, user)
+        return str(e.exception)
+
+    def test_a_sip_sale_names_the_client_and_amount_and_waits_for_approval(self):
+        card, done = self.ok(self.emp.user, "propose_sale", {"client_id": self.client_.id, "product": "sip",
+                                                             "amount": "5,000"})
+        self.assertEqual(card["lines"][:2], [f"Client: Kiran Desai (#{self.client_.id} · 98******10 · mapped to "
+                                             "Priya)", "SIP: ₹5,000 a month"])
+        self.assertIn("Goes to an admin for approval", card["lines"])
+        sale = Sale.objects.get(client=self.client_)
+        self.assertEqual((sale.product_ref, sale.amount, sale.employee, sale.status),
+                         (self.sip, 5000, self.emp, "pending"))
+        self.assertIn("waiting for approval", done["message"])
+
+    def test_an_admin_lumpsum_is_approved_and_credits_whoever_is_named(self):
+        self.ok(self.admin.user, "propose_sale", {"client_id": self.client_.id, "product": "lump sum",
+                                                  "amount": 200000, "employee_id": self.other.id})
+        sale = Sale.objects.get(client=self.client_)
+        self.assertEqual((sale.product_ref, sale.employee, sale.status), (self.lumpsum, self.other, "approved"))
+
+    def test_a_double_entry_is_flagged_but_can_still_be_booked(self):
+        args = {"client_id": self.client_.id, "product": "SIP", "amount": 5000}
+        # two identical cards in one message are two sales, not one token confirmed twice
+        cards = [assistant.draft("propose_sale", args, self.emp.user) for _ in range(2)]
+        for c in cards:
+            assistant.confirm(c["token"], self.emp.user)
+        card, _ = self.ok(self.emp.user, "propose_sale", args)
+        self.assertTrue(card["lines"][-1].startswith("⚠ Kiran Desai already has a SIP sale of ₹5,000"))
+        self.assertEqual(Sale.objects.filter(client=self.client_).count(), 3)
+
+    def test_other_products_are_sent_to_add_sale_with_what_it_needs(self):
+        why = self.refused(self.emp.user, "propose_sale", {"client_id": self.client_.id,
+                                                           "product": "Life Insurance", "amount": 50000})
+        self.assertIn("PPT", why)
+        self.assertIn(reverse("clients:add_sale"), why)
+        for args in ({"product": "SIP", "amount": 0}, {"product": "SIP", "amount": 100, "date": "2099-01-01"},
+                     {"product": "SIP", "amount": 100, "employee_id": 999999}):
+            self.refused(self.emp.user, "propose_sale", {"client_id": self.client_.id, **args})
+        self.assertFalse(Sale.objects.exists())
+
+    def test_a_renewal_asks_which_policy_then_files_it_there(self):
+        why = self.refused(self.emp.user, "propose_renewal", {
+            "client_id": self.client_.id, "product": "Health Insurance", "premium_amount": 18000,
+            "renewal_date": "2026-12-01", "frequency": "yearly"})
+        self.assertIn(f"policy_id {self.policy.id}: HL778899", why)
+        self.refused(self.emp.user, "propose_renewal", {"client_id": self.client_.id, "policy_id": self.policy.id,
+                                                        "premium_amount": 18000, "renewal_date": "2026-12-01"})
+        self.refused(self.emp.user, "propose_renewal", {"client_id": self.client_.id, "policy_id": self.policy.id,
+                                                        "premium_amount": 18000, "renewal_date": "2026-12-01",
+                                                        "frequency": "yearly", "employee_id": self.other.id})
+
+        card, done = self.ok(self.emp.user, "propose_renewal", {  # the product comes from the policy
+            "client_id": self.client_.id, "policy_id": self.policy.id, "premium_amount": 18000,
+            "renewal_date": "2026-12-01", "frequency": "yearly"})
+        self.assertEqual(card["lines"][1], "Premium: ₹18,000 (Yearly)")
+        renewal = Renewal.objects.get()
+        self.assertEqual((renewal.policy, renewal.product_ref, renewal.product_type, renewal.employee),
+                         (self.policy, self.health, "health_insurance", self.emp))
+        self.assertEqual(done["url"], reverse("clients:policy_detail", args=[self.policy.id]))
+
+        card = assistant.draft("propose_renewal", {"client_id": self.client_.id, "policy_number": "hl778899 ",
+                                                   "premium_amount": 18000, "renewal_date": "2026-12-05",
+                                                   "frequency": "yearly"}, self.emp.user)
+        self.assertTrue(card["lines"][-1].startswith("⚠ Already added: policy HL778899"))
+
+    def test_a_typed_number_already_on_the_tracker_is_that_policy(self):
+        # From every door: the web form and the app call the same link function.
+        self.ok(self.emp.user, "propose_renewal", {"client_id": self.client_.id, "product": "Health Insurance",
+                                                   "policy_number": " hl778899", "premium_amount": 18000,
+                                                   "renewal_date": "2026-12-01", "frequency": "yearly"})
+        self.assertEqual(Renewal.objects.get().policy, self.policy)
+        renewal = Renewal.objects.create(client=self.client_, product_ref=self.health, product_type="health_insurance",
+                                         renewal_date=date(2027, 12, 1), frequency="yearly", premium_amount=1)
+        insurance_sync.link_renewal_to_policy(renewal, new_policy_number="HL778899")
+        self.assertEqual(renewal.policy, self.policy)
+        self.assertEqual(InsurancePolicy.objects.filter(client=self.client_).count(), 1)
+
+        # a number the tracker doesn't know yet becomes a new policy there
+        card, _ = self.ok(self.emp.user, "propose_renewal", {
+            "client_id": self.client_.id, "product": "Health Insurance", "policy_number": "NEW-1",
+            "premium_amount": 9000, "renewal_date": "2026-11-01", "frequency": "yearly"})
+        self.assertIn("Policy: NEW-1 — new on the Insurance Tracker", card["lines"])
+        self.assertTrue(InsurancePolicy.objects.filter(client=self.client_, policy_number="NEW-1").exists())

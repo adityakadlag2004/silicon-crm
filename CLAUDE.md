@@ -357,7 +357,9 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   refuse the second of twelve monthly collections.
 - **A typed policy number identifies the policy just as well as a ticked one**,
   via `find_policy_by_number` (which upper-cases/strips the way
-  `InsurancePolicy.save()` does). That is the case worth catching: it is
+  `InsurancePolicy.save()` does). `link_renewal_to_policy` reads it the same
+  way since 2026-12-03 — it used to create a second policy for a number
+  already on the client's tracker, on all three doors. That is the case worth catching: it is
   exactly how one policy gets entered twice under two numbers.
 - It is a **warning, not a block** — a genuine early renewal has to stay
   possible. Web re-renders the form with a tick ("add it anyway",
@@ -1171,7 +1173,9 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   2026-11-30). A draft is validated against the database and shown as a card
   built from database values, not the model's words. It is sealed in a signed
   token (`django.core.signing`): one person, one hour, one use, the last via
-  `cache.add`. `thunder_act` (and `/api/app/thunder/act/`) saves it through
+  `cache.add`. Each token carries a random nonce — the signature's timestamp is
+  per second, so two identical cards in one message (two equal SIPs) used to
+  share a token and the second Confirm read "already saved". `thunder_act` (and `/api/app/thunder/act/`) saves it through
   the shared services inside one transaction, so rings, notifications and
   history all happen; each save is an `assistant.act` AuditLog row.
 - **It is an all-rounder** (owner's call, 2026-12-03). `assistant.CHANGES`
@@ -1181,14 +1185,23 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   collaborators; requirements by product name; follow-up; remark; stage,
   lost, reopen; convert; family members and goals through the lead page's
   own ModelForms), clients (add; edit contact details / mapping via
-  `reassign_to`) and claims (stage, note). A new action is one entry in
-  `CHANGES` + one row in the tool table; the web and app cards are generic.
+  `reassign_to`), claims (stage, note), **sales — SIP and Lumpsum only**
+  (owner's call 2026-12-03; every other product carries plan/PPT/policy
+  details, so the bot names what Add Sale will ask for and links it) and
+  **renewals** (asks which policy, premium, date, frequency; a policy given
+  supplies the product). The card leads with the client (#id, masked phone,
+  mapped employee) and the amount — what a person checks before Confirm — and
+  flags a possible double entry (`find_duplicate` / `duplicate_renewal`)
+  rather than blocking it. Booked through `finalize_new_sale` (a non-admin's
+  sale still waits for approval) and `insurance_sync.book_renewal` (shared
+  with the app). A new action is one entry in `CHANGES` + one row in the tool
+  table; the web and app cards are generic.
 - **Each action keeps its own screen's rule**: `tasks.can_edit` /
   `can_delete` (the views call the same functions), only an admin/manager
   hands a lead to someone else, an employee edits only clients mapped to
   them, a premium lead's loss still goes for sign-off through `mark_lost`.
-  **Sales, renewals, policies, incentives and payouts stay off** — every
-  field on those forms moves money or points.
+  **Editing or deleting sales/renewals, policies, incentives and payouts stay
+  off** — every field on those forms moves money or points.
 - A save result never carries `"url": None`: Android's `optString` reads a
   JSON null as the text "null" and draws an Open button to it. Leave the key out.
 - **Task create and comment have one implementation**:

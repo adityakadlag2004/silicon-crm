@@ -21,7 +21,7 @@ so a new model or field is visible to the bot with no edit here.
 
 **Changes are drafts until a person confirms.** The ``propose_*`` tools
 (``CHANGES``: tasks, leads and their requirements/family/goals, clients,
-claims) validate and return a card; ``confirm()`` saves it through the shared
+claims, SIP/Lumpsum sales, renewals) validate and return a card; ``confirm()`` saves it through the shared
 services when the user taps Confirm. See "Changes" below.
 
 **Everyone can ask; each person reads what their own screens show**
@@ -40,6 +40,8 @@ import hashlib
 import json
 import logging
 import os
+import re
+import secrets
 from collections import defaultdict
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
@@ -55,7 +57,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .. import permissions
-from ..templatetags.custom_filters import inr
+from ..templatetags.custom_filters import inr, mask_phone
 
 log = logging.getLogger(__name__)
 
@@ -387,9 +389,10 @@ def tool_client_overview(client_id, scope=None):
 # Each change is held to the rule its own screen applies: a lead the person
 # can't see is not found, only an admin/manager hands a lead to someone else,
 # only the assigner (or a manager) deletes a task, an employee edits only the
-# clients mapped to them, a premium lead's loss goes for sign-off. Sales,
-# renewals, policies and payouts are not offered at all: every field on those
-# forms moves money or points.
+# clients mapped to them, a premium lead's loss goes for sign-off. Sales are
+# SIP/Lumpsum only and renewals go through the app's own path (a non-admin's
+# sale still waits for approval); editing them, policies and payouts are not
+# offered — every field on those forms moves money or points.
 
 ACTION_SALT = "thunder.action"
 ACTION_TTL = 3600
@@ -490,16 +493,23 @@ def _ids(raw):
     return [int(x) for x in raw or [] if str(x).isdigit()]
 
 
-def _product(raw):
-    """A main product, by id, code or name — the requirement pickers offer main products only."""
+def _key(text):
+    # "Lump sum", "lumpsum" and the catalog's own "Lumsum" are one product.
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower()).replace("lumpsum", "lumsum")
+
+
+def _product(raw, qs=None):
+    """One product of `qs` (default: main products — what the pickers offer) by id, code or name."""
     from ..models import Product
 
-    qs, raw = Product.objects.selectable().main(), str(raw or "").strip()
+    qs = Product.objects.selectable().main() if qs is None else qs
+    raw = str(raw or "").strip()
     found = list(qs.filter(pk=raw)) if raw.isdigit() else []
     found = (found or list(qs.filter(Q(code__iexact=raw) | Q(name__iexact=raw)))
+             or [p for p in qs if _key(raw) in (_key(p.code), _key(p.name))]
              or list(qs.filter(name__icontains=raw)))
     if not raw or len(found) != 1:
-        names = ", ".join(qs.in_display_order().values_list("name", flat=True))
+        names = ", ".join(qs.order_by("display_order", "name").values_list("name", flat=True))
         raise ToolError(f"no single product matches {raw!r} — use one of: {names}")
     return found[0]
 
@@ -1187,6 +1197,187 @@ def apply_claim_update(a, user):
     return {"message": f"Claim #{claim.pk} updated", "url": _link("InsuranceClaim", claim.pk)}
 
 
+# ── Sales and renewals ──
+#
+# The card leads with the client and the amount: those are what a person
+# checks before Confirm. Booked through the same services as the app, so the
+# approval rule, points, the duplicate check and the tracker link all apply.
+
+SALE_CODES = {"SIP", "LUMSUM"}  # owner's call 2026-12-03: the rest carry plan/PPT/policy details
+
+
+def _client_line(client):
+    bits = [f"#{client.pk}"] + ([mask_phone(client.phone)] if client.phone else []) + (
+        [f"mapped to {client.mapped_to}"] if client.mapped_to_id else [])
+    return f"Client: {client.name} ({' · '.join(bits)})"
+
+
+def _amount(raw, what):
+    value = _money(raw, what)
+    if not value:
+        raise ToolError(f"give the {what} in rupees")
+    return value
+
+
+def _credited(args, scope, what):
+    """Who the business is credited to: the asker, unless someone else is named."""
+    if args.get("employee_id"):
+        return _employee(args["employee_id"])
+    emp = permissions.get_employee(scope.user)
+    if emp is None:
+        raise ToolError(f"your login has no employee profile — say who the {what} is credited to (employee_id)")
+    return emp
+
+
+def _sale_elsewhere(product):
+    from ..models import Product
+
+    if product.is_life:
+        needs = "the plan, premium paying term (PPT), premium mode, policy number, policy date and policy company"
+    elif product.is_health:
+        needs = "the plan, Port or Fresh, policy number, policy date, policy company, term and any EMI"
+    else:
+        needs = "its own details"
+    allowed = ", ".join(Product.objects.filter(code__in=SALE_CODES).values_list("name", flat=True))
+    return (f"only {allowed} sales are booked here. A {product.name} sale needs {needs} — "
+            f"tell the user exactly that and link Add Sale: {reverse('clients:add_sale')}")
+
+
+def propose_sale(args, scope):
+    from ..models import Product, Sale
+    from . import sales as sales_service
+
+    client = _get("Client", args.get("client_id"), "client", scope)
+    product = _product(args.get("product"))
+    if product.code not in SALE_CODES:
+        raise ToolError(_sale_elsewhere(product))
+    if product.children.filter(is_active=True, archived_at__isnull=True,
+                               domain__in=[Product.DOMAIN_SALE, Product.DOMAIN_BOTH]).exists():
+        raise ToolError(f"{product.name} has plans to pick from — book it on Add Sale: {reverse('clients:add_sale')}")
+    amount = _amount(args.get("amount"), "amount")
+    on = _day(args.get("date"), "date") or timezone.localdate()
+    if on > timezone.localdate():
+        raise ToolError("a sale can't be dated in the future")
+    emp = _credited(args, scope, "sale")
+    sale = Sale(client=client, employee=emp, product=product.name, product_ref=product, amount=amount, date=on)
+    monthly = product.code == "SIP"
+    lines = [_client_line(client), f"{product.name}: {_show(amount)}" + (" a month" if monthly else ""),
+             f"Sale date: {_show(on)}", f"Credited to: {emp}",
+             "Approved as soon as you confirm" if permissions.is_admin(scope.user)
+             else "Goes to an admin for approval"]
+    dup = sales_service.find_duplicate(sale)
+    if dup:
+        lines.append(f"⚠ {client.name} already has a {dup.product} sale of {_show(dup.amount)} on "
+                     f"{_show(dup.date)} ({dup.get_status_display()}) — confirm only if this is a second sale")
+    return ({"client_id": client.pk, "product_id": product.pk, "amount": str(amount), "date": on.isoformat(),
+             "employee_id": emp.pk}, f"Book {product.name} sale", lines)
+
+
+def apply_sale(a, user):
+    from ..models import Client, Employee, Product, Sale
+    from . import sales as sales_service
+
+    client, product = Client.objects.filter(pk=a["client_id"]).first(), Product.objects.filter(pk=a["product_id"]).first()
+    emp = Employee.objects.filter(pk=a["employee_id"], active=True).first()
+    if not (client and product and emp):
+        raise ToolError("The client, product or employee on this draft is gone — ask again.")
+    sale = Sale(client=client, employee=emp, product=product.name, product_ref=product,
+                amount=Decimal(a["amount"]), date=_day(a["date"]))
+    sales_service.finalize_new_sale(sale, user, auto_approve=permissions.is_admin(user))
+    state = "approved" if sale.status == Sale.STATUS_APPROVED else "waiting for approval"
+    return {"message": f"{product.name} sale of {_show(sale.amount)} for {client.name} booked — {state}",
+            "url": _link("Client", client.pk)}
+
+
+def _renewal_product(raw, policy):
+    """A renewal product by name; with none given, the one the policy was sold as."""
+    from ..models import Product
+
+    qs = Product.objects.selectable().filter(domain__in=[Product.DOMAIN_RENEWAL, Product.DOMAIN_BOTH])
+    if raw:
+        return _product(raw, qs)
+    if policy is None:
+        raise ToolError("say which product renewed (Health Insurance, Life Insurance, …) or which policy")
+    sold = policy.source_sale.product_ref if policy.source_sale_id else None
+    if sold and qs.filter(pk=sold.pk).exists():
+        return sold
+    code = {policy.TYPE_HEALTH: "HEALTH_INS", policy.TYPE_LIFE: "LIFE_INS"}.get(policy.insurance_type)
+    return _product(code, qs)
+
+
+def propose_renewal(args, scope):
+    from ..models import InsurancePolicy, Renewal
+    from . import insurance_sync
+
+    client = _get("Client", args.get("client_id"), "client", scope)
+    policy, number = None, _str(args, "policy_number", 60)
+    if args.get("policy_id"):
+        policy = (InsurancePolicy.objects.filter(pk=args["policy_id"], client=client).first()
+                  if str(args["policy_id"]).isdigit() else None)
+        if policy is None:
+            raise ToolError(f"policy {args['policy_id']!r} isn't one of {client.name}'s — see client_overview")
+    elif number:
+        policy = insurance_sync.find_policy_by_number(number, client)  # None = a new policy for the tracker
+    product = _renewal_product(args.get("product"), policy)
+    product_type, _name = insurance_sync.renewal_product_type(product)
+    kind = {Renewal.PRODUCT_TYPE_HEALTH: InsurancePolicy.TYPE_HEALTH,
+            Renewal.PRODUCT_TYPE_LIFE: InsurancePolicy.TYPE_LIFE}.get(product_type)
+    if policy and policy.insurance_type != kind:
+        raise ToolError(f"policy {policy.policy_number} is {policy.get_insurance_type_display()}, "
+                        f"not {product.name}")
+    if kind and not policy and not number:
+        have = insurance_sync.client_health_life_policies(client).filter(insurance_type=kind)
+        listed = "; ".join(f"policy_id {p.pk}: {p.policy_number} ({p.insurer or 'insurer not set'}, "
+                           f"renews {_show(p.end_date)})" for p in have[:8])
+        raise ToolError(f"ask which policy this renewal is for. {client.name}'s {product.name} policies: "
+                        + (listed or "none on the tracker") + " — or a policy_number for one not on it yet")
+    premium = _amount(args.get("premium_amount"), "premium_amount")
+    renewal_date = _day(args.get("renewal_date"), "renewal_date")
+    if not renewal_date:
+        raise ToolError("ask for the renewal date (YYYY-MM-DD)")
+    frequencies = dict(Renewal.FREQUENCY_CHOICES)
+    if args.get("frequency") not in frequencies:
+        raise ToolError(f"ask how often the premium is paid: one of {list(frequencies)}")
+    if args.get("employee_id") and scope.limited:
+        raise ToolError("a renewal you enter is credited to you — only an admin or manager credits someone else")
+    emp = _credited(args, scope, "renewal")
+    notes = _str(args, "notes", 1000)
+
+    lines = [_client_line(client), f"Premium: {_show(premium)} ({frequencies[args['frequency']]})",
+             f"Product: {product.name}"]
+    if policy:
+        lines.append(f"Policy: {policy.policy_number} · {policy.insurer or 'insurer not set'}"
+                     + (f" · cover till {_show(policy.end_date)}" if policy.end_date else ""))
+    elif kind:
+        lines.append(f"Policy: {number.upper()} — new on the Insurance Tracker")
+    lines += [f"Renewal date: {_show(renewal_date)}", f"Credited to: {emp}"] + ([f"Notes: {notes}"] if notes else [])
+    clash = insurance_sync.duplicate_renewal(client=client, renewal_date=renewal_date,
+                                             frequency=args["frequency"], policy=policy, policy_number=number)
+    if clash:
+        lines.append("⚠ " + insurance_sync.duplicate_message(clash) + " Confirm only if this is a new renewal.")
+    return ({"client_id": client.pk, "product_id": product.pk, "premium": str(premium),
+             "renewal_date": renewal_date.isoformat(), "frequency": args["frequency"], "employee_id": emp.pk,
+             "notes": notes, "policy_id": policy and policy.pk, "policy_number": "" if policy else number},
+            "Add renewal", lines)
+
+
+def apply_renewal(a, user):
+    from ..models import Client, Employee, Product
+    from . import insurance_sync
+
+    client, product = Client.objects.filter(pk=a["client_id"]).first(), Product.objects.filter(pk=a["product_id"]).first()
+    emp = Employee.objects.filter(pk=a["employee_id"], active=True).first()
+    if not (client and product and emp):
+        raise ToolError("The client, product or employee on this draft is gone — ask again.")
+    renewal = insurance_sync.book_renewal(
+        user, client=client, product=product, premium_amount=Decimal(a["premium"]),
+        renewal_date=_day(a["renewal_date"]), frequency=a["frequency"], employee=emp, notes=a["notes"],
+        policy_id=a["policy_id"], policy_number=a["policy_number"])
+    on = f" on policy {renewal.policy.policy_number}" if renewal.policy_id else ""
+    return {"message": f"Renewal of {_show(renewal.premium_amount)} added for {client.name}{on}",
+            "url": _link("InsurancePolicy", renewal.policy_id) if renewal.policy_id else _link("Client", client.pk)}
+
+
 # tool name -> (draft it, save it). The tool name is the token's `kind`.
 CHANGES = {
     "propose_task": (propose_task, apply_task),
@@ -1204,13 +1395,19 @@ CHANGES = {
     "propose_client_create": (propose_client_create, apply_client_create),
     "propose_client_update": (propose_client_update, apply_client_update),
     "propose_claim_update": (propose_claim_update, apply_claim_update),
+    "propose_sale": (propose_sale, apply_sale),
+    "propose_renewal": (propose_renewal, apply_renewal),
 }
 
 
 def draft(name, args, user, scope=None):
     """Validate a proposed change and seal it for this user. Returns the card."""
     action, title, lines = CHANGES[name][0](args, scope or Scope(user))
-    token = signing.dumps({"uid": user.pk, "a": {**action, "kind": name}}, salt=ACTION_SALT, compress=True)
+    # The nonce makes every draft its own: two identical cards drafted in one second
+    # (two equal SIPs in one message) would otherwise share a token, and the
+    # once-only guard would refuse the second Confirm as "already saved".
+    token = signing.dumps({"uid": user.pk, "n": secrets.token_hex(4), "a": {**action, "kind": name}},
+                          salt=ACTION_SALT, compress=True)
     return {"token": token, "title": title, "lines": lines}
 
 
@@ -1367,6 +1564,21 @@ TOOLS = [
      "Draft a claim update: a new stage (intimated/file_received/submitted/settled/rejected; settled_amount with "
      "settled) and/or a note on its timeline.",
      {"claim_id": _I, "status": _S, "note": _S, "settled_amount": _N}, ["claim_id"]),
+    ("propose_sale",
+     "Draft a SIP or Lumpsum sale — the only products booked here. amount: the MONTHLY instalment for a SIP, the "
+     "amount invested for a Lumpsum. date YYYY-MM-DD defaults to today. employee_id only when the sale is credited "
+     "to someone other than the asker. For any other product this refuses with what the Add Sale page needs: pass "
+     "that on to the user and link the page.",
+     {"client_id": _I, "product": _S, "amount": _N, "date": _S, "employee_id": _I},
+     ["client_id", "product", "amount"]),
+    ("propose_renewal",
+     "Draft a renewal premium collected for a client. Health/Life: policy_id of the client's tracker policy "
+     "(client_overview lists them) or policy_number for one not on the tracker yet; product may be left out when a "
+     "policy is given. premium_amount rupees, renewal_date YYYY-MM-DD, frequency yearly/half_yearly/quarterly/"
+     "monthly — ask for any that are missing, never assume. employee_id: admins/managers only.",
+     {"client_id": _I, "product": _S, "policy_id": _I, "policy_number": _S, "premium_amount": _N,
+      "renewal_date": _S, "frequency": _S, "employee_id": _I, "notes": _S},
+     ["client_id", "premium_amount", "renewal_date", "frequency"]),
 ]]
 
 SYSTEM = """You are Thunder AI, the assistant inside Kadlag Investment's back-office CRM (an Indian \
@@ -1410,6 +1622,15 @@ family members; goals. "Lead X needs a SIP of 5,000 and life cover of 1 crore at
 propose_lead_requirements call with two items.
 - Clients: add one (name, phone, date of birth required) or edit contact details / mapping.
 - Claims: move the stage, add a note.
+- Sale or renewal? Bought, sold, invested, a new policy = a SALE. Paid, renewed, collected the premium on a policy \
+they already hold = a RENEWAL. If it is genuinely unclear, ask.
+- Sales: SIP and Lumpsum only (propose_sale). Any other product is booked on the Add Sale page — say so, link it \
+(/clients/sales/add/), and list what that page will ask for. Life: the plan, premium paying term (PPT), premium \
+mode, policy number, policy date, policy company. Health: the plan (Mediclaim / Personal Accident), Port or \
+Fresh, policy number, policy date, policy company, term and any EMI. Others: the product's own details.
+- Renewals (propose_renewal): ask for whatever is missing — which policy, premium, renewal date, frequency. Before either, make sure of the client: search, and if more than one client \
+matches, ask which (name + phone ending). Never guess an amount; a ⚠ line on the card is a possible double \
+entry — point it out.
 - They only DRAFT: the user sees a card with the exact change and a Confirm button, and nothing is saved until \
 they tap it. Never say a change is done — say it is ready to confirm below. Several changes asked at once -> one \
 propose call each; every card is confirmed on its own.
@@ -1420,8 +1641,8 @@ records, ask which one instead of guessing. If a needed detail (who, when, a req
 for it. Before creating a lead or client, search for the name and phone; if it already exists, say so and offer \
 to update it instead.
 - A propose tool that refuses (permissions, validation) says why — tell the user plainly.
-- Anything else (sales, renewals, policies, incentives, payouts, team members): you cannot change it — say \
-which page does it and link it (find_page).
+- Anything else (editing or deleting a sale or renewal, policies, incentives, payouts, team members): you \
+cannot change it — say which page does it and link it (find_page).
 
 How to answer:
 - Short and direct; the answer first. Bullets for lists, no tables, no headings for short answers.

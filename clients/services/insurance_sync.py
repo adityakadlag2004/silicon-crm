@@ -14,11 +14,15 @@ sale's ``policy_date`` or the renewal's ``renewal_date`` — never the sale
 """
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
+from django.db import transaction
 from django.utils import timezone
 
 from ..models import InsurancePolicy, Renewal, Sale
+
+log = logging.getLogger(__name__)
 
 # Product identity → tracker insurance_type.
 _SALE_TYPE = {
@@ -356,6 +360,14 @@ def link_renewal_to_policy(renewal, *, selected_policy_id=None, new_policy_numbe
     if kind is None:
         return None          # "Other" renewals (FD etc.) carry no policy
 
+    # A typed number already on the client's tracker IS that policy. Creating
+    # a second one for it is how one policy ends up listed twice — the
+    # duplicate check already reads a typed number this way.
+    if not selected_policy_id and new_policy_number:
+        found = find_policy_by_number(new_policy_number, renewal.client)
+        if found and found.insurance_type == kind:
+            selected_policy_id = found.pk
+
     if selected_policy_id:
         # The ticked policy must match this renewal's product line AND belong
         # to the client — otherwise a Health policy could silently absorb a
@@ -387,3 +399,37 @@ def link_renewal_to_policy(renewal, *, selected_policy_id=None, new_policy_numbe
     renewal.policy = policy
     renewal.save(update_fields=["policy"])
     return policy
+
+
+def renewal_product_type(product):
+    """(Renewal.product_type, product_name) for a Product row."""
+    name = (product.name or "").strip().lower()
+    if product.code == "HEALTH_INS" or name == "health insurance":
+        return Renewal.PRODUCT_TYPE_HEALTH, None
+    if product.code == "LIFE_INS" or name == "life insurance":
+        return Renewal.PRODUCT_TYPE_LIFE, None
+    return Renewal.PRODUCT_TYPE_OTHER, product.name
+
+
+def book_renewal(actor, *, client, product, premium_amount, renewal_date, frequency, employee,
+                 notes="", policy_id=None, policy_number=""):
+    """Save a renewal and file it against its tracker policy — the app and Thunder AI.
+
+    The duplicate check (`duplicate_renewal`) is the caller's: each door asks
+    its own way before calling this.
+    """
+    product_type, product_name = renewal_product_type(product)
+    renewal = Renewal.objects.create(
+        client=client, product_ref=product, product_type=product_type, product_name=product_name,
+        renewal_date=renewal_date, frequency=frequency, premium_amount=premium_amount,
+        employee=employee, notes=(notes or "").strip() or None, created_by=actor,
+    )
+    # A tracker hiccup must not lose the renewal just saved. A savepoint, so a
+    # caller's surrounding transaction survives the failure.
+    try:
+        with transaction.atomic():
+            link_renewal_to_policy(renewal, selected_policy_id=policy_id, new_policy_number=policy_number)
+    except Exception:
+        log.exception("renewal %s: linking it to the tracker failed", renewal.pk)
+        renewal.refresh_from_db(fields=["policy"])  # whatever was half-set is gone
+    return renewal

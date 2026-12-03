@@ -923,16 +923,6 @@ def app_logout(request):
 
 # ── Screen 7: Renewals ───────────────────────────────────────────────────────
 
-def _renewal_product_type(product):
-    """Derive Renewal.product_type from a Product row."""
-    name = (product.name or "").strip().lower()
-    if product.code == "HEALTH_INS" or name == "health insurance":
-        return Renewal.PRODUCT_TYPE_HEALTH, None
-    if product.code == "LIFE_INS" or name == "life insurance":
-        return Renewal.PRODUCT_TYPE_LIFE, None
-    return Renewal.PRODUCT_TYPE_OTHER, product.name
-
-
 @login_required
 @require_GET
 def app_renewal_meta(request):
@@ -1041,7 +1031,6 @@ def app_renewal_create(request):
     ).first()
     if product is None:
         return JsonResponse({"ok": False, "error": "Select a product."}, status=400)
-    product_type, product_name = _renewal_product_type(product)
 
     try:
         premium = Decimal(str(body.get("premium_amount")))
@@ -1081,35 +1070,15 @@ def app_renewal_create(request):
             "error": insurance_sync.duplicate_message(clash),
         }, status=409)
 
-    renewal = Renewal.objects.create(
-        client=client,
-        product_ref=product,
-        product_type=product_type,
-        product_name=product_name,
-        renewal_date=renewal_date,
-        frequency=frequency,
-        premium_amount=premium,
-        employee=renewal_emp,
-        notes=str(body.get("notes") or "").strip() or None,
-        created_by=request.user,
+    # Linked to the tracker exactly as the web form does: the ticked policy, or
+    # one from the typed number. Without it every phone-entered renewal was an
+    # orphan row and the old book never got captured.
+    renewal = insurance_sync.book_renewal(
+        request.user, client=client, product=product, premium_amount=premium,
+        renewal_date=renewal_date, frequency=frequency, employee=renewal_emp,
+        notes=str(body.get("notes") or ""), policy_id=selected_policy_id, policy_number=typed_number,
     )
-
-    # Link to the Insurance Tracker exactly as the web form does: the existing
-    # policy the user ticked, or a new one from the number they typed. Without
-    # this, every renewal entered on a phone was an orphan row and the old book
-    # never got captured. Best-effort — a tracker hiccup must not lose the
-    # renewal that was just saved.
-    policy_id = None
-    try:
-        policy = insurance_sync.link_renewal_to_policy(
-            renewal,
-            selected_policy_id=selected_policy_id,
-            new_policy_number=typed_number,
-        )
-        policy_id = policy.id if policy else None
-    except Exception:
-        pass
-    return JsonResponse({"ok": True, "id": renewal.id, "policy_id": policy_id})
+    return JsonResponse({"ok": True, "id": renewal.id, "policy_id": renewal.policy_id})
 
 
 # ── Screen 8: Notifications ──────────────────────────────────────────────────
