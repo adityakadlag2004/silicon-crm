@@ -14,7 +14,7 @@ single implementation — the ``close_month`` management command (CRONJOBS,
 1st of every month) is a thin wrapper around it.
 """
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db.models import Sum
@@ -47,6 +47,13 @@ def working_days_in_month(year, month):
         if date(year, month, day).weekday() < 5:
             count += 1
     return count or 1
+
+
+def weekdays_left(today, end):
+    """Mon–Fri from today through `end` inclusive, never less than 1 — the
+    selling days a "₹X a day" pace is spread over (same week as above)."""
+    return max(sum(1 for i in range((end - today).days + 1)
+                   if (today + timedelta(days=i)).weekday() < 5), 1)
 
 
 def baseline_monthly_map():

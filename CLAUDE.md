@@ -673,6 +673,33 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   benefit type means, and gets today's live campaigns in its per-question line.
   `clients.test.test_campaign_rate` pins it.
 
+## The employee dashboard is a game (services/outlook)
+
+- **Order is the point** (owner's call, 2026-12-16): live campaigns first, then
+  the game layer (`dashboards/_game.html`), then the old month/day overview.
+  The arena carries an unnamed rank ("#2 of 7", gap to the place above — never
+  a colleague's name or figure), "₹X more → +Y pts" to the next slab, the
+  ₹/working-day pace, a "N× your normal points" boost, and a to-the-second
+  countdown on the last two days.
+- **Every number is the engine's.** `outlook.outlook` prices the next rung of
+  each regular rule with `incentives.next_rung` + `project` (a band re-rates the
+  whole month; the life rung carries the FY prize, paid after the year closes)
+  and each campaign slab with `campaigns.campaign_value` (the slab-delta maths
+  `_compute_campaign_points` pays). `rule_volumes` is `period_totals` in one
+  query; a test pins them equal. **No invented rewards** — no spin-wheels or
+  mystery bonuses: a promise payroll won't keep is worse than no game.
+- A live campaign **replaces** its product's rule, so that rule's band is not
+  offered as a move while it runs.
+- Moves sort by points per rupee. The pace aims at **month-end** (or the
+  campaign's end) even when a rung counts till March — "₹61 a day to March"
+  is not a mission anyone acts on.
+- The what-if dial's stops are priced on the server (`_dial`); the browser only
+  displays them. Trophies are slabs/bands/rungs actually reached, salary line,
+  personal best, target met; the confetti fires once per trophy per browser
+  (`localStorage`, keyed by user). All motion respects `prefers-reduced-motion`.
+- Not on the Android app yet: the app home still shows the plain campaign cards.
+- `clients.test.test_dashboard_game` pins it.
+
 ## Monthly celebration (Business Report)
 
 - `services/business_report.py` owns the Business Report **sheet** (web month/day

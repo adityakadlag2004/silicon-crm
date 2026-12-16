@@ -1,0 +1,266 @@
+{% load custom_filters %}
+{% comment %}
+  The employee dashboard's game layer (services/outlook.outlook): the month's
+  score against the salary line, the next reward on every ladder priced by the
+  incentive engine, a what-if dial, streak, best month and trophies. Every
+  figure is one payroll will honour — no invented rewards.
+{% endcomment %}
+{% with g=game %}
+<div class="gx">
+  <div class="gx-hero">
+    <div class="gx-ring-wrap">
+      <svg class="gx-ring" viewBox="0 0 120 120" role="img"
+           aria-label="{% if g.salary %}{{ g.salary_pct|floatformat:0 }}% of your salary line covered{% else %}Points this month{% endif %}">
+        <circle cx="60" cy="60" r="52" class="gx-ring-bg"></circle>
+        <circle cx="60" cy="60" r="52" class="gx-ring-fg{% if g.salary and not g.to_salary %} is-done{% endif %}"
+                data-pct="{% if g.salary %}{{ g.salary_pct|floatformat:1 }}{% else %}100{% endif %}"></circle>
+      </svg>
+      <div class="gx-ring-in">
+        <span class="gx-count num" data-to="{{ g.earned|floatformat:0 }}">{{ g.earned|inr }}</span>
+        <small>points this month</small>
+      </div>
+    </div>
+
+    <div class="gx-hero-body">
+      <div class="gx-hero-title">
+        {% if g.salary %}
+          {% if g.to_salary %}<b>{{ g.to_salary|inr }}</b> points to cross your salary line
+          {% else %}Salary line crossed — every point from here is extra 🚀{% endif %}
+        {% else %}Your month so far{% endif %}
+      </div>
+      <div class="gx-stats">
+        <div><span class="k">Awaiting approval</span><b class="num">+{{ g.pending|inr }}</b><small>points</small></div>
+        {% if g.pace %}<div><span class="k">At this pace</span><b class="num">≈ {{ g.pace|inr }}</b><small>points by month-end</small></div>{% endif %}
+        <div class="gx-stat-hot"><span class="k">On the table</span><b class="num gx-shimmer">+{{ g.on_table|inr }}</b>
+          <small>{{ g.moves|length }} next step{{ g.moves|length|pluralize }} below</small></div>
+      </div>
+      {% with m=g.best_move %}{% if m %}
+      <div class="gx-mission">🎯 <b>Today's mission:</b> ₹{{ m.per_day|inr }} of {{ m.product }} —
+        on course for {{ m.title }} (<b>+{{ m.worth|inr }} pts</b>) by {{ m.aim|date:"d M" }}</div>
+      {% endif %}{% endwith %}
+      <div class="gx-chips">
+        {% if g.streak.weeks %}
+          {% if g.streak.this_week %}<span class="gx-chip is-fire">🔥 {{ g.streak.weeks }}-week selling streak</span>
+          {% else %}<span class="gx-chip is-risk">🔥 {{ g.streak.weeks }}-week streak at stake — log a sale this week</span>{% endif %}
+        {% else %}<span class="gx-chip">🔥 One sale this week starts a streak</span>{% endif %}
+        {% if g.best %}
+          {% if g.sales_points > g.best.points %}<span class="gx-chip is-gold">🏆 New personal best — beat {{ g.best.month|date:"M Y" }}'s {{ g.best.points|inr }}</span>
+          {% else %}<span class="gx-chip">🏆 Best month {{ g.best.points|inr }} pts ({{ g.best.month|date:"M" }}) · {{ g.best.points|sub:g.sales_points|inr }} to beat it</span>{% endif %}
+        {% endif %}
+        <span class="gx-chip">⏳ {{ g.days_left }} working day{{ g.days_left|pluralize }} left this month</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="gx-unlock" id="gx-unlock" role="status" hidden></div>
+
+  {% if g.moves %}
+  <div class="gx-eyebrow">Your next best moves · most points per rupee first</div>
+  <div class="gx-moves">
+    {% for m in g.moves|slice:":6" %}
+    <div class="gx-move{% if forloop.first %} is-best{% endif %}">
+      <div class="gx-move-top">
+        <span class="gx-kind gx-kind-{{ m.kind }}">{% if m.kind == "campaign" %}Campaign{% elif m.kind == "band" %}Rate band{% else %}Ladder{% endif %}</span>
+        {% if forloop.first %}<span class="gx-best">★ Best value</span>{% endif %}
+      </div>
+      <div class="gx-move-prod">{{ m.product }} · {{ m.title }}</div>
+      <div class="gx-move-big">₹{{ m.gap|inr }} more → <b>+{{ m.worth|inr }} pts</b></div>
+      <div class="gx-bar"><i data-w="{{ m.progress|floatformat:0 }}"></i></div>
+      <div class="gx-move-foot">≈ ₹{{ m.per_day|inr }} a working day to get there by {{ m.aim|date:"d M" }}{% if m.deadline != m.aim %} <span class="gx-psub">· counts till {{ m.deadline|date:"d M Y" }}</span>{% endif %}</div>
+      <div class="gx-move-note">{{ m.note }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <div class="gx-row">
+    {% if g.dial %}
+    <div class="gx-panel">
+      <h3>What if I sell…</h3>
+      <div class="gx-psub">Pick a product and slide. Priced by the same rules that pay your sales.</div>
+      <select id="gx-dial-line" class="form-select form-select-sm mt-2" aria-label="Product to try">
+        {% for l in g.dial %}<option value="{{ forloop.counter0 }}">{{ l.label }}</option>{% endfor %}
+      </select>
+      <input type="range" id="gx-dial" class="form-range mt-3" min="0" max="8" aria-label="Extra business to try">
+      <div class="gx-dial-out">
+        <span class="num" id="gx-dial-amt">₹0</span> more →
+        <b class="num" id="gx-dial-pts">+0 pts</b>
+        <small id="gx-dial-lands"></small>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="gx-panel">
+      <h3>Still to come</h3>
+      <div class="gx-psub">Earned already — it lands without another sale.</div>
+      <ul class="gx-list">
+        <li><a href="{% url 'clients:future_points' %}"><span>Later years of your multiyear policies</span><b class="num">{{ g.future|inr }} pts</b></a></li>
+        {% for l in g.ladders %}
+        <li><a href="{% url 'clients:future_points' %}#life-bonus"><span>{{ l.product }} prize this year <small>on ₹{{ l.volume|inr }} · paid after {{ l.payable_after|date:"d M Y" }}</small></span><b class="num">₹{{ l.prize|inr }}</b></a></li>
+        {% endfor %}
+      </ul>
+      <h3 class="mt-3">Trophies this month</h3>
+      <div class="gx-chips mt-2">
+        {% for t in g.trophies %}<span class="gx-chip is-gold">🏅 {{ t.label }}</span>
+        {% empty %}<span class="gx-psub">Your first slab, band or rung this month puts a trophy here.</span>{% endfor %}
+      </div>
+    </div>
+  </div>
+</div>
+
+{{ g.dial|json_script:"gx-dial-data" }}
+{{ g.trophies|json_script:"gx-trophies" }}
+{% endwith %}
+
+<style>
+.gx { --gx-gold:#f59e0b; margin-bottom:1.2rem; }
+.gx .num { font-variant-numeric:tabular-nums; }
+.gx-hero { display:flex; gap:1.3rem; align-items:center; flex-wrap:wrap; padding:1.1rem 1.2rem;
+  background:var(--ki-card-bg); border:1px solid var(--ki-card-border); border-radius:var(--ki-radius-lg); box-shadow:var(--ki-shadow); }
+.gx-ring-wrap { position:relative; width:150px; height:150px; flex:none; }
+.gx-ring { width:100%; height:100%; transform:rotate(-90deg); }
+.gx-ring circle { fill:none; stroke-width:10; }
+.gx-ring-bg { stroke:var(--ki-primary-pale); }
+.gx-ring-fg { stroke:var(--ki-primary); stroke-linecap:round; stroke-dasharray:326.7; stroke-dashoffset:326.7;
+  transition:stroke-dashoffset 1.4s cubic-bezier(.22,1,.36,1); }
+.gx-ring-fg.is-done { stroke:var(--ki-success); }
+.gx-ring-in { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+.gx-ring-in .gx-count { font-size:1.7rem; font-weight:900; color:var(--ki-text-primary); line-height:1; }
+.gx-ring-in small { font-size:.68rem; color:var(--ki-text-muted); margin-top:.25rem; }
+.gx-hero-body { flex:1; min-width:240px; }
+.gx-hero-title { font-size:1.05rem; font-weight:700; color:var(--ki-text-primary); }
+.gx-stats { display:flex; flex-wrap:wrap; gap:.6rem 1.6rem; margin:.7rem 0; }
+.gx-stats > div { display:flex; flex-direction:column; }
+.gx-stats .k { font-size:.68rem; font-weight:700; text-transform:uppercase; letter-spacing:.05em; color:var(--ki-text-muted); }
+.gx-stats b { font-size:1.3rem; font-weight:800; color:var(--ki-text-primary); }
+.gx-stats small { font-size:.7rem; color:var(--ki-text-muted); }
+.gx-stat-hot b { color:var(--ki-success); }
+.gx-shimmer { background:linear-gradient(90deg,var(--ki-success) 0%,#a3e635 45%,var(--ki-success) 90%);
+  background-size:200% 100%; -webkit-background-clip:text; background-clip:text; color:transparent !important;
+  animation:gx-shine 2.6s linear infinite; }
+@keyframes gx-shine { to { background-position:-200% 0; } }
+.gx-mission { font-size:.86rem; padding:.5rem .7rem; border-radius:var(--ki-radius-sm);
+  background:var(--ki-primary-pale); color:var(--ki-text-primary); border-left:4px solid var(--ki-primary); }
+.gx-chips { display:flex; flex-wrap:wrap; gap:.4rem; margin-top:.6rem; }
+.gx-chip { font-size:.74rem; font-weight:700; padding:.22rem .6rem; border-radius:999px;
+  background:var(--ki-body-bg); border:1px solid var(--ki-card-border); color:var(--ki-text-secondary); }
+.gx-chip.is-fire { background:#fff7ed; border-color:#fdba74; color:#c2410c; }
+.gx-chip.is-risk { background:var(--ki-danger-light); border-color:var(--ki-danger); color:var(--ki-danger); animation:gx-nudge 2.4s ease-in-out infinite; }
+.gx-chip.is-gold { background:#fef3c7; border-color:var(--gx-gold); color:#92400e; }
+@keyframes gx-nudge { 0%,90%,100% { transform:none; } 93% { transform:translateX(-2px); } 96% { transform:translateX(2px); } }
+.gx-unlock { margin-top:.8rem; padding:.7rem 1rem; border-radius:var(--ki-radius); font-weight:700;
+  background:linear-gradient(90deg,#fef3c7,#fde68a); color:#78350f; border:1px solid var(--gx-gold); animation:gx-pop .5s cubic-bezier(.34,1.56,.64,1); }
+@keyframes gx-pop { from { transform:scale(.9); opacity:0; } to { transform:none; opacity:1; } }
+.gx-eyebrow { font-size:.7rem; font-weight:700; letter-spacing:.1em; text-transform:uppercase; color:var(--ki-text-muted); margin:1.2rem 0 .6rem; }
+.gx-moves { display:grid; gap:.8rem; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); }
+.gx-move { background:var(--ki-card-bg); border:1px solid var(--ki-card-border); border-radius:var(--ki-radius-lg); padding:.85rem .95rem;
+  transition:transform .18s ease, box-shadow .18s ease; }
+.gx-move:hover { transform:translateY(-3px); box-shadow:var(--ki-shadow); }
+.gx-move.is-best { border:2px solid var(--gx-gold); box-shadow:0 6px 22px rgba(245,158,11,.22); }
+.gx-move-top { display:flex; justify-content:space-between; align-items:center; margin-bottom:.35rem; }
+.gx-kind { font-size:.64rem; font-weight:800; text-transform:uppercase; letter-spacing:.06em; padding:.1rem .45rem; border-radius:5px; }
+.gx-kind-campaign { background:#ede9fe; color:#6d28d9; }
+.gx-kind-band { background:var(--ki-success-light); color:var(--ki-success); }
+.gx-kind-ladder { background:var(--ki-info-light); color:var(--ki-info); }
+.gx-best { font-size:.68rem; font-weight:800; color:#b45309; }
+.gx-move-prod { font-size:.82rem; font-weight:600; color:var(--ki-text-secondary); }
+.gx-move-big { font-size:1.02rem; color:var(--ki-text-primary); margin:.25rem 0 .5rem; }
+.gx-move-big b { color:var(--ki-success); font-weight:900; }
+.gx-bar { height:8px; border-radius:999px; background:var(--ki-primary-pale); overflow:hidden; }
+.gx-bar i { display:block; height:100%; width:0; border-radius:999px; background:linear-gradient(90deg,var(--ki-primary),var(--gx-gold));
+  transition:width 1.2s cubic-bezier(.22,1,.36,1); }
+.gx-move-foot { font-size:.74rem; font-weight:700; color:var(--ki-text-primary); margin-top:.45rem; }
+.gx-move-note { font-size:.72rem; color:var(--ki-text-muted); margin-top:.2rem; }
+.gx-row { display:grid; gap:.9rem; grid-template-columns:1fr 1fr; margin-top:.9rem; }
+.gx-panel { background:var(--ki-card-bg); border:1px solid var(--ki-card-border); border-radius:var(--ki-radius-lg); padding:1rem 1.1rem; }
+.gx-panel h3 { font-size:1rem; font-weight:700; margin:0; color:var(--ki-text-primary); }
+.gx-psub { color:var(--ki-text-muted); font-size:.78rem; margin-top:.15rem; }
+.gx-dial-out { font-size:1rem; color:var(--ki-text-primary); }
+.gx-dial-out b { font-size:1.35rem; color:var(--ki-success); font-weight:900; }
+.gx-dial-out small { display:block; color:var(--ki-text-muted); font-size:.76rem; }
+.gx-list { list-style:none; padding:0; margin:.6rem 0 0; display:flex; flex-direction:column; gap:.4rem; }
+.gx-list a { display:flex; justify-content:space-between; gap:.6rem; align-items:center; padding:.5rem .65rem; border-radius:var(--ki-radius-sm);
+  background:var(--ki-body-bg); border:1px solid var(--ki-card-border); text-decoration:none; color:var(--ki-text-primary); font-size:.84rem; }
+.gx-list a:hover { border-color:var(--ki-primary); }
+.gx-list small { display:block; color:var(--ki-text-muted); font-size:.72rem; }
+.gx-confetti { position:fixed; inset:0; pointer-events:none; overflow:hidden; z-index:2000; }
+.gx-confetti i { position:absolute; top:-12px; width:9px; height:14px; border-radius:2px; animation:gx-fall linear forwards; }
+@keyframes gx-fall { to { transform:translateY(105vh) rotate(720deg); } }
+@media (max-width:900px) { .gx-row { grid-template-columns:1fr; } .gx-ring-wrap { width:124px; height:124px; } }
+@media (prefers-reduced-motion: reduce) {
+  .gx-shimmer, .gx-chip.is-risk, .gx-unlock { animation:none; }
+  .gx-ring-fg, .gx-bar i { transition:none; }
+}
+</style>
+
+<script>
+(function () {
+  var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var fmt = function (n) { return Math.round(n).toLocaleString('en-IN'); };
+  function J(id) { try { return JSON.parse(document.getElementById(id).textContent); } catch (e) { return null; } }
+
+  // Ring, bars and the points total fill in once the page has painted.
+  requestAnimationFrame(function () {
+    var ring = document.querySelector('.gx-ring-fg');
+    if (ring) ring.style.strokeDashoffset = 326.7 * (1 - Math.min(+ring.dataset.pct || 0, 100) / 100);
+    document.querySelectorAll('.gx-bar i[data-w]').forEach(function (el) {
+      el.style.width = Math.min(+el.dataset.w || 0, 100) + '%';
+    });
+  });
+  var count = document.querySelector('.gx-count[data-to]');
+  if (count && !calm) {
+    var to = +count.dataset.to || 0, t0 = null;
+    (function step(ts) {
+      t0 = t0 || ts;
+      var p = Math.min((ts - t0) / 1100, 1);
+      count.textContent = fmt(to * (1 - Math.pow(1 - p, 3)));
+      if (p < 1) requestAnimationFrame(step);
+    })(performance.now());
+  }
+
+  // What-if dial: the server priced every stop; this only shows them.
+  var lines = J('gx-dial-data') || [], pick = document.getElementById('gx-dial-line'), dial = document.getElementById('gx-dial');
+  function show() {
+    var line = lines[+pick.value] || {steps: []}, s = line.steps[+dial.value];
+    if (!s) return;
+    document.getElementById('gx-dial-amt').textContent = '₹' + fmt(s.amount);
+    document.getElementById('gx-dial-pts').textContent = '+' + fmt(s.add) + ' pts';
+    document.getElementById('gx-dial-lands').textContent = s.lands ? 'lands you on the ' + s.lands : '';
+  }
+  if (pick && dial) {
+    pick.addEventListener('change', function () {
+      dial.max = Math.max((lines[+pick.value] || {steps: []}).steps.length - 1, 0);
+      show();
+    });
+    dial.addEventListener('input', show);
+    dial.max = Math.max((lines[0] || {steps: []}).steps.length - 1, 0);
+    dial.value = Math.min(2, +dial.max);   // open on a realistic ₹50,000
+    show();
+  }
+
+  // Trophies: celebrate each one the first time it is seen on this browser.
+  var KEY = 'ki-trophies-{{ request.user.id }}', seen = [];
+  try { seen = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) {}
+  var fresh = (J('gx-trophies') || []).filter(function (t) { return seen.indexOf(t.key) < 0; });
+  if (fresh.length) {
+    var box = document.getElementById('gx-unlock');
+    box.textContent = '🎉 Unlocked: ' + fresh.map(function (t) { return t.label; }).join(' · ');
+    box.hidden = false;
+    try { localStorage.setItem(KEY, JSON.stringify(seen.concat(fresh.map(function (t) { return t.key; })).slice(-200))); } catch (e) {}
+    if (!calm) {
+      var wrap = document.createElement('div'), colors = ['#f59e0b', '#10b981', '#6366f1', '#ef4444', '#06b6d4', '#a855f7'];
+      wrap.className = 'gx-confetti';
+      for (var i = 0; i < 90; i++) {
+        var c = document.createElement('i');
+        c.style.left = Math.random() * 100 + 'vw';
+        c.style.background = colors[i % colors.length];
+        c.style.animationDuration = (2 + Math.random() * 1.6) + 's';
+        c.style.animationDelay = Math.random() * 0.5 + 's';
+        wrap.appendChild(c);
+      }
+      document.body.appendChild(wrap);
+      setTimeout(function () { wrap.remove(); }, 4500);
+    }
+  }
+})();
+</script>

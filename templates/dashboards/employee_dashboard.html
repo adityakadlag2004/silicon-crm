@@ -8,8 +8,6 @@
 {% include "dashboards/_kyc_banner.html" %}
 {% include "dashboards/_profile_prompt.html" %}
 
-{% include "dashboards/_employee_overview.html" %}
-
 <!-- 🎯 Active Campaign Challenges (gamified) -->
 {% if campaign_challenges %}
 <div class="campaign-arena mb-3">
@@ -30,10 +28,19 @@
           <div class="challenge-product"><i class="bi bi-tag-fill"></i> {{ c.product }}</div>
           <div class="challenge-campaign">{{ c.campaign }}</div>
         </div>
-        <div class="challenge-countdown {% if c.days_left <= 2 %}is-urgent{% endif %}">
+        <div class="challenge-countdown {% if c.days_left <= 2 %}is-urgent{% endif %}"{% if c.days_left <= 2 %} data-ends="{{ c.ends_at }}"{% endif %}>
           <i class="bi bi-clock-history"></i>
-          {% if c.days_left == 0 %}Ends today{% elif c.days_left == 1 %}1 day left{% else %}{{ c.days_left }} days left{% endif %}
+          <span class="cd-text">{% if c.days_left == 0 %}Ends today{% elif c.days_left == 1 %}1 day left{% else %}{{ c.days_left }} days left{% endif %}</span>
         </div>
+      </div>
+      <div class="challenge-chips">
+        {% if c.rank %}
+          <span class="challenge-chip{% if c.rank == 1 %} is-gold{% endif %}">{% if c.rank == 1 %}👑 #1{% else %}#{{ c.rank }}{% endif %} of {{ c.field }}</span>
+          {% if c.gap_up %}<span class="challenge-chip">₹{{ c.gap_up|inr }} to move up a place</span>{% elif c.field > 1 %}<span class="challenge-chip">Leading the board — hold it</span>{% endif %}
+        {% else %}
+          <span class="challenge-chip">{% if c.field %}{{ c.field }} on the board — one sale puts you on it{% else %}Nobody on the board yet — be first{% endif %}</span>
+        {% endif %}
+        {% if c.boost %}<span class="challenge-chip is-boost">⚡ {{ c.boost|floatformat:0 }}× your normal points</span>{% endif %}
       </div>
 
       {% if c.benefit_type == 'unit' %}
@@ -52,11 +59,11 @@
         {% if c.top_reached %}
           <div class="challenge-boost-badge challenge-trophy">🏆 Top slab — {{ c.current_payout|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }} on all of it!</div>
         {% else %}
-          <div class="challenge-boost-badge">🎁 ₹{{ c.amount_to_next|inr }} more → {{ c.next_payout|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }} on all of it</div>
+          <div class="challenge-boost-badge">🎁 ₹{{ c.amount_to_next|inr }} more → {{ c.next_payout|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }} on all of it · <b>+{{ c.worth_next|inr }} pts</b></div>
         {% endif %}
         <div class="challenge-progress-wrap">
           <div class="challenge-progress-bar">
-            <div class="challenge-progress-fill" style="width:{{ c.progress|floatformat:0 }}%;"></div>
+            <div class="challenge-progress-fill" data-w="{{ c.progress|floatformat:0 }}"></div>
           </div>
           <div class="challenge-progress-labels">
             <span>₹{{ c.cumulative|inr }} · {{ c.current_payout|floatformat:"-2" }} pts per ₹{{ c.unit_amount|inr }}</span>
@@ -64,7 +71,7 @@
           </div>
         </div>
         <div class="challenge-meta">
-          <span><i class="bi bi-trophy-fill"></i> {{ c.earned_points|floatformat:0 }} pts earned</span>
+          <span><i class="bi bi-trophy-fill"></i> {{ c.earned_points|floatformat:0 }} pts earned{% if c.per_day %} · ≈ ₹{{ c.per_day|inr }}/working day to the next slab{% endif %}</span>
           {% if c.pending_points %}<span class="challenge-pending">+{{ c.pending_points|floatformat:0 }} pending</span>{% endif %}
         </div>
       {% else %}
@@ -72,11 +79,11 @@
         {% if c.top_reached %}
           <div class="challenge-boost-badge challenge-trophy">🏆 Top slab unlocked — {{ c.max_payout|floatformat:0 }} pts!</div>
         {% else %}
-          <div class="challenge-boost-badge">🎁 ₹{{ c.amount_to_next|floatformat:0 }} more → unlock {{ c.next_payout|floatformat:0 }} pts</div>
+          <div class="challenge-boost-badge">🎁 ₹{{ c.amount_to_next|inr }} more → <b>+{{ c.worth_next|inr }} pts</b> ({{ c.next_payout|inr }} in all)</div>
         {% endif %}
         <div class="challenge-progress-wrap">
           <div class="challenge-progress-bar">
-            <div class="challenge-progress-fill" style="width:{{ c.progress|floatformat:0 }}%;"></div>
+            <div class="challenge-progress-fill" data-w="{{ c.progress|floatformat:0 }}"></div>
           </div>
           <div class="challenge-progress-labels">
             <span>₹{{ c.cumulative|floatformat:0 }}</span>
@@ -84,7 +91,7 @@
           </div>
         </div>
         <div class="challenge-meta">
-          <span><i class="bi bi-trophy-fill"></i> {{ c.earned_points|floatformat:0 }} pts secured</span>
+          <span><i class="bi bi-trophy-fill"></i> {{ c.earned_points|floatformat:0 }} pts secured{% if c.per_day %} · ≈ ₹{{ c.per_day|inr }}/working day to the next slab{% endif %}</span>
           {% if c.pending_points %}<span class="challenge-pending">+{{ c.pending_points|floatformat:0 }} pending</span>{% endif %}
         </div>
       {% endif %}
@@ -153,7 +160,15 @@
 .challenge-earned-lbl { font-size:.8rem; opacity:.85; }
 .challenge-progress-wrap { margin:.35rem 0 .55rem; }
 .challenge-progress-bar { height:11px; background:rgba(255,255,255,.16); border-radius:999px; overflow:hidden; }
-.challenge-progress-fill { height:100%; border-radius:999px; background:linear-gradient(90deg,#34d399,#fbbf24); transition: width 1.1s cubic-bezier(.22,1,.36,1); box-shadow:0 0 10px rgba(251,191,36,.5); }
+.challenge-progress-fill { width:0; height:100%; border-radius:999px; background:linear-gradient(90deg,#34d399,#fbbf24); transition: width 1.1s cubic-bezier(.22,1,.36,1); box-shadow:0 0 10px rgba(251,191,36,.5); }
+.challenge-chips { display:flex; flex-wrap:wrap; gap:.35rem; margin:-.2rem 0 .6rem; }
+.challenge-chip { font-size:.72rem; font-weight:700; background:rgba(255,255,255,.14); padding:.15rem .5rem; border-radius:999px; }
+.challenge-chip.is-gold { background:#fbbf24; color:#422006; }
+.challenge-chip.is-boost { background:rgba(52,211,153,.25); color:#a7f3d0; }
+@media (prefers-reduced-motion: reduce) {
+  .campaign-spark, .challenge-countdown.is-urgent { animation:none; }
+  .challenge-progress-fill { transition:none; }
+}
 .challenge-progress-labels { display:flex; justify-content:space-between; font-size:.74rem; opacity:.85; margin-top:.3rem; }
 .challenge-meta { display:flex; justify-content:space-between; align-items:center; font-size:.8rem; opacity:.92; }
 .challenge-pending { font-size:.72rem; background:rgba(255,255,255,.15); padding:.12rem .45rem; border-radius:999px; }
@@ -161,6 +176,23 @@
 
 <script>
 (function () {
+  // Bars grow from zero once painted.
+  requestAnimationFrame(function () {
+    document.querySelectorAll('.challenge-progress-fill[data-w]').forEach(function (el) {
+      el.style.width = Math.min(+el.dataset.w || 0, 100) + '%';
+    });
+  });
+  // The last two days tick down to the second.
+  var ticking = document.querySelectorAll('.challenge-countdown[data-ends]');
+  function tick() {
+    ticking.forEach(function (el) {
+      var ms = new Date(el.dataset.ends) - new Date();
+      if (ms <= 0) { el.querySelector('.cd-text').textContent = 'Ended'; return; }
+      var s = Math.floor(ms / 1000), d = Math.floor(s / 86400), pad = function (n) { return String(n).padStart(2, '0'); };
+      el.querySelector('.cd-text').textContent = (d ? d + 'd ' : '') + pad(Math.floor(s % 86400 / 3600)) + ':' + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60) + ' left';
+    });
+  }
+  if (ticking.length) { tick(); setInterval(tick, 1000); }
   // Count-up animation for boosted-rate earned points.
   document.querySelectorAll('.challenge-earned-num[data-countup]').forEach(function (el) {
     var target = parseFloat(el.getAttribute('data-countup')) || 0;
@@ -177,6 +209,10 @@
 })();
 </script>
 {% endif %}
+
+{% include "dashboards/_game.html" %}
+
+{% include "dashboards/_employee_overview.html" %}
 
 {% include "dashboards/_pipeline_attention.html" %}
 

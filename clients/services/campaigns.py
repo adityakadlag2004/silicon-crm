@@ -11,8 +11,35 @@ from django.db.models import Count, Q, Sum
 from ..models import Campaign, CampaignProduct, Employee, Sale
 
 
+def campaign_value(cp, total):
+    """Points a person's window total is worth on this line — what the
+    slab-delta engine (Sale._compute_campaign_points) has paid once every
+    sale is in. The what-if dial and "₹X more → +Y pts" both read it."""
+    total = Decimal(total or 0)
+    unit = cp.unit_amount or Decimal("0")
+    if cp.benefit_type == CampaignProduct.BENEFIT_UNIT:
+        return total / unit * (cp.points_per_unit or Decimal("0")) if unit > 0 else Decimal("0")
+    slab = next((s for s in sorted(cp.slabs.all(), key=lambda s: s.threshold, reverse=True)
+                 if total >= s.threshold), None)
+    pay = slab.payout if slab else Decimal("0")
+    if cp.benefit_type == CampaignProduct.BENEFIT_RATE:
+        return total / unit * pay if unit > 0 else Decimal("0")
+    return pay
+
+
+def _rank(board, mine):
+    """Place on the campaign by amount sold — the figure the slabs read.
+    Unnamed on purpose: an employee sees where they stand, not who is where."""
+    sold = [r["sold"] for r in board if r["sold"]]
+    above = [s for s in sold if s > mine]
+    return {"rank": len(above) + 1 if mine else None, "field": len(sold),
+            "gap_up": min(above) - mine if above else Decimal("0")}
+
+
 def live_challenges(emp, today):
     """One row per (live campaign, product), soonest-ending first."""
+    from .targets import weekdays_left
+
     out = []
     camps = (
         Campaign.objects.filter(is_active=True, start_date__lte=today, end_date__gte=today)
@@ -21,16 +48,22 @@ def live_challenges(emp, today):
     )
     for camp in camps:
         for cp in camp.products.all():
-            agg = Sale.objects.filter(
-                cp.sales_q(), employee=emp,
-                date__range=[camp.start_date, camp.end_date],
-            ).aggregate(
-                sold=Sum("amount", filter=Q(status=Sale.STATUS_APPROVED)),
-                earned=Sum("points", filter=Q(status=Sale.STATUS_APPROVED)),
-                pending=Sum("points", filter=Q(status=Sale.STATUS_PENDING)),
+            # Everyone's figures in one grouped query: this person's row, and
+            # the rank, without a query per colleague.
+            board = list(
+                Sale.objects.filter(cp.sales_q(), date__range=[camp.start_date, camp.end_date])
+                .order_by().values("employee_id")
+                .annotate(
+                    sold=Sum("amount", filter=Q(status=Sale.STATUS_APPROVED)),
+                    earned=Sum("points", filter=Q(status=Sale.STATUS_APPROVED)),
+                    pending=Sum("points", filter=Q(status=Sale.STATUS_PENDING)),
+                )
             )
-            cumulative = agg["sold"] or Decimal("0")
+            agg = next((r for r in board if r["employee_id"] == emp.pk), {})
+            cumulative = agg.get("sold") or Decimal("0")
             row = {
+                "cp": cp,
+                "cp_id": cp.pk,
                 "campaign_id": camp.id,
                 "campaign": camp.name,
                 "description": camp.description,
@@ -41,12 +74,18 @@ def live_challenges(emp, today):
                 "unit_amount": cp.unit_amount or Decimal("0"),
                 "points_per_unit": cp.points_per_unit or Decimal("0"),
                 "cumulative": cumulative,
-                "earned_points": agg["earned"] or Decimal("0"),
-                "pending_points": agg["pending"] or Decimal("0"),
+                "earned_points": agg.get("earned") or Decimal("0"),
+                "pending_points": agg.get("pending") or Decimal("0"),
+                "ends_at": f"{camp.end_date.isoformat()}T23:59:59",
                 "slabs": [],
+                **_rank(board, cumulative),
             }
             if cp.benefit_type != CampaignProduct.BENEFIT_UNIT:
                 row.update(_slab_progress(cp, cumulative))
+                if row["next_threshold"] is not None:
+                    row["worth_next"] = (campaign_value(cp, row["next_threshold"])
+                                         - campaign_value(cp, cumulative))
+                    row["per_day"] = row["amount_to_next"] / weekdays_left(today, camp.end_date)
             out.append(row)
     return out
 

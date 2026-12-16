@@ -1050,6 +1050,13 @@ def employee_dashboard(request):
     my_trend = _stacked_category_trend(
         Sale.objects.filter(employee=emp, status=Sale.STATUS_APPROVED), today)
 
+    # The game layer above everything else: what is still to win, priced by
+    # the incentive engine (services/outlook).
+    from ..services.outlook import outlook
+    game = outlook(emp, today, campaign_challenges, earned=total_points, sales_points=sales_points,
+                   pending=pending_points, salary=salary_points, attainment=my_attainment,
+                   elapsed_wd=elapsed_wd, working_days=working_days)
+
     _ra = _renewal_attention(today, employee=emp)
     emp_overview = {
         "my_sales": total_sales, "my_sales_delta": _pct_delta(total_sales, prev_sales),
@@ -1117,6 +1124,7 @@ def employee_dashboard(request):
         "month_end": month_end,
         "now_ts": now_ts,
         "campaign_challenges": campaign_challenges,
+        "game": game,
         "kyc_missing_count": _kyc_missing_count(request.user),
     }
     context["profile_gap"] = _profile_gap(request)
