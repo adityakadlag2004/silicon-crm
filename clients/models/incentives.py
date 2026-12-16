@@ -5,6 +5,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import Q
 
 
 # ---------- IncentiveRule (configurable in admin) ----------
@@ -216,6 +217,11 @@ class CampaignProduct(models.Model):
 
     def __str__(self):
         return f"{self.campaign.name} – {self.product_ref.name} ({self.get_benefit_type_display()})"
+
+    def sales_q(self):
+        """The sales this line covers: its product and every sub-product under
+        it — a Health campaign's slabs count Mediclaim and PA together."""
+        return Q(product_ref_id=self.product_ref_id) | Q(product_ref__parent_id=self.product_ref_id)
 
 
 class CampaignSlab(models.Model):

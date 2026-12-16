@@ -342,7 +342,7 @@ class Sale(models.Model):
             date__range=[campaign.start_date, campaign.end_date],
         )
         if self.product_ref_id:
-            qs = qs.filter(product_ref_id=self.product_ref_id)
+            qs = qs.filter(cp.sales_q())
         else:
             qs = qs.filter(product=self._effective_product_label())
         if self.pk:

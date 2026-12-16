@@ -11,6 +11,7 @@ after any status change.
 """
 from datetime import date, timedelta
 
+from django.db.models import Q
 from django.utils import timezone
 
 from ..models import Product, Sale
@@ -76,7 +77,10 @@ def recompute_sibling_sales(sale):
         # shares its pool with the parent product's other sales.
         qs = qs.filter(inc.rule_sales_q(rule))
     elif sale.product_ref_id:
-        qs = qs.filter(product_ref_id=sale.product_ref_id)
+        # A campaign pools its product's sub-products (CampaignProduct.sales_q),
+        # so the siblings are the whole category, not the exact plan.
+        cat = sale.product_ref.category_id
+        qs = qs.filter(Q(product_ref_id=cat) | Q(product_ref__parent_id=cat))
     else:
         qs = qs.filter(product=sale.product)
     for sibling in qs.order_by("date", "id"):

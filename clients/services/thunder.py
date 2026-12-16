@@ -59,7 +59,7 @@ _RAW = [
     ("Incentive Structure", "incentive_structure", "Incentives", "diagram-3-fill", "rules slabs rates commission structure", "can_incentives"),
     ("Incentive Payout", "incentive_payout", "Incentives", "cash-stack", "salary bill pay month payout bonus release", "can_incentives"),
     ("Incentive Rules", "manage_incentive_rules", "Incentives", "trophy-fill", "rules slabs configure points", "can_incentives"),
-    ("Campaigns", "manage_campaigns", "Incentives", "megaphone-fill", "contest promotion campaign offer", "can_incentives"),
+    ("Campaigns", "manage_campaigns", "Incentives", "megaphone-fill", "contest promotion campaign offer stats standings leaderboard history", "can_incentives"),
     # Insurance
     ("Insurance Tracker", "policy_list", "Insurance", "shield-check", "policies policy health life mediclaim term register expiring renewal due", None),
     ("Health EMI Plans", "emi_list", "Insurance", "calendar2-check", "emi instalment multiyear monthly payment health", None),

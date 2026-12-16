@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load custom_filters %}
 {% block title %}Target & Special Campaigns{% endblock %}
 {% block page_title %}Campaigns{% endblock %}
 {% block content %}
@@ -10,6 +11,74 @@
   </button>
 </div>
 
+{% comment %}
+  Live = how the running campaigns are doing and what each person has earned
+  on them; History = every ended or switched-off campaign, opening into the
+  same scoreboard; Builder = setting them up. Figures come from
+  services/campaigns.scoreboard, keyed on the campaign that priced each sale.
+{% endcomment %}
+<nav class="ki-rtabs" aria-label="Campaign sections">
+  {% for t in tabs %}
+  <a href="?view={{ t.key }}" class="ki-rtab{% if t.active %} active{% endif %}"{% if t.active %} aria-current="page"{% endif %}>
+    {{ t.label }} <span class="text-muted">({{ t.count }})</span>
+  </a>
+  {% endfor %}
+</nav>
+
+{% if view == "live" %}
+{% for b in live %}
+<div class="ki-card mb-3" id="camp-{{ b.campaign.id }}">
+  <div class="d-flex flex-wrap align-items-start justify-content-between gap-2">
+    <div>
+      <h3 class="mb-1" style="font-size:1.15rem;font-weight:700;color:var(--ki-dark);">
+        <i class="bi bi-megaphone-fill me-1" style="color:var(--ki-primary);"></i> {{ b.campaign.name }}
+      </h3>
+      <div style="font-size:.85rem;color:#64748b;">
+        <i class="bi bi-calendar-range me-1"></i>
+        {{ b.campaign.start_date|date:"d M Y" }} &ndash; {{ b.campaign.end_date|date:"d M Y" }}
+        · Day {{ b.day }} of {{ b.days }} ·
+        {% if b.days_left %}<strong>{{ b.days_left }} day{{ b.days_left|pluralize }} left</strong>{% else %}<strong>last day</strong>{% endif %}
+      </div>
+      {% if b.campaign.description %}<div class="text-muted mt-1" style="font-size:.85rem;">{{ b.campaign.description }}</div>{% endif %}
+    </div>
+    <a href="?view=builder#campaign-card-{{ b.campaign.id }}" class="ki-btn ki-btn-secondary ki-btn-sm"><i class="bi bi-sliders"></i> Edit setup</a>
+  </div>
+  <div class="progress mt-2 mb-3" style="height:6px;" role="progressbar" aria-label="Campaign time elapsed"
+       aria-valuenow="{{ b.day }}" aria-valuemin="0" aria-valuemax="{{ b.days }}">
+    <div class="progress-bar" style="width:{% widthratio b.day b.days 100 %}%;"></div>
+  </div>
+  {% include "campaigns/_scoreboard.html" %}
+</div>
+{% empty %}
+<div class="ki-card text-center text-muted py-5">
+  <i class="bi bi-megaphone" style="font-size:2.5rem;"></i>
+  <p class="mt-2 mb-0">No campaign is running today. Set one up on the <a href="?view=builder">Builder</a> tab.</p>
+</div>
+{% endfor %}
+
+{% elif view == "history" %}
+{% if history %}
+<div class="ki-table-wrap">
+  {% for b in history %}
+  <details class="fp-year" id="camp-{{ b.campaign.id }}">
+    <summary>
+      {{ b.campaign.name }}
+      <span class="fp-sub">{{ b.campaign.start_date|date:"d M Y" }} &ndash; {{ b.campaign.end_date|date:"d M Y" }}{% if b.status == "off" %} · switched off{% endif %}</span>
+      {% with top=b.staff.0 %}{% if top.earned %}<span class="fp-sub"><i class="bi bi-trophy"></i> {{ top.employee }}</span>{% endif %}{% endwith %}
+      <span class="fp-amt">₹{{ b.sold|inr }} · {{ b.earned|inr }} pts</span>
+    </summary>
+    <div class="cs-body">{% include "campaigns/_scoreboard.html" %}</div>
+  </details>
+  {% endfor %}
+</div>
+{% else %}
+<div class="ki-card text-center text-muted py-5">
+  <i class="bi bi-clock-history" style="font-size:2.5rem;"></i>
+  <p class="mt-2 mb-0">No campaign has ended yet.</p>
+</div>
+{% endif %}
+
+{% else %}
 <p class="text-muted mb-4" style="font-size:.92rem;">
   Run <strong>time-bound, product-wise promotions</strong>. While a campaign is active, sales of its products
   (dated inside the window) earn the campaign benefit instead of the regular incentive rule. After the period
@@ -25,10 +94,14 @@
       <div>
         <h3 class="mb-1" style="font-size:1.15rem;font-weight:700;color:var(--ki-dark);">
           <i class="bi bi-megaphone-fill me-1" style="color:var(--ki-primary);"></i> {{ campaign.name }}
+          <span class="badge cs-state-{{ campaign.state }}" style="font-size:.7rem;vertical-align:middle;">{% if campaign.state == "off" %}Switched off{% else %}{{ campaign.state|capfirst }}{% endif %}</span>
         </h3>
         <div style="font-size:.85rem;color:#64748b;">
           <i class="bi bi-calendar-range me-1"></i>
           {{ campaign.start_date|date:"d M Y" }} &ndash; {{ campaign.end_date|date:"d M Y" }}
+          {% if campaign.state != "upcoming" %}
+          · <a href="?view={% if campaign.state == "live" %}live{% else %}history{% endif %}#camp-{{ campaign.id }}"><i class="bi bi-bar-chart"></i> Stats</a>
+          {% endif %}
         </div>
         {% if campaign.description %}<div class="text-muted mt-1" style="font-size:.85rem;">{{ campaign.description }}</div>{% endif %}
       </div>
@@ -138,6 +211,7 @@
   </div>
   {% endfor %}
 </div>
+{% endif %}
 
 <!-- Add/Edit Campaign Modal -->
 <div class="modal fade" id="campaignModal" tabindex="-1">
@@ -356,7 +430,8 @@ async function submitCampaign() {
       showToast('Campaign created.');
     }
     bootstrap.Modal.getInstance(document.getElementById('campaignModal')).hide();
-    setTimeout(() => location.reload(), 700);
+    // Builder, wherever it was added from: products and slabs are set up there.
+    setTimeout(() => { location.href = '?view=builder'; }, 700);
   } catch (e) { showToast(e.message, false); }
 }
 
@@ -522,9 +597,26 @@ function deleteSlab(slabId) {
   };
   new bootstrap.Modal(document.getElementById('confirmDeleteModal')).show();
 }
+// Pin the open tab in the URL, so the builder's reloads stay on the builder
+// even when the default tab would have changed underneath them; and open a
+// History row a Stats link pointed at.
+if (!new URLSearchParams(location.search).get('view')) {
+  history.replaceState(null, '', '?view={{ view }}' + location.hash);
+}
+if (location.hash) {
+  const row = document.querySelector('details#' + CSS.escape(location.hash.slice(1)));
+  if (row) row.open = true;
+}
 </script>
 
 <style>
+.cs-sum { display:flex; flex-wrap:wrap; gap:.4rem 1.4rem; font-weight:700; font-size:.95rem; margin-bottom:.5rem; }
+.cs-sum .k { display:block; font-size:.72rem; font-weight:600; color:var(--ki-text-secondary); text-transform:uppercase; letter-spacing:.02em; }
+.cs-h { font-size:.92rem; font-weight:700; color:var(--ki-dark); margin:1rem 0 .4rem; }
+.cs-body { padding:0 1rem 1rem 2rem; }
+.cs-slab { font-size:.82rem; white-space:nowrap; }
+.cs-state-live { background:#15803D; } .cs-state-upcoming { background:#0369A1; }
+.cs-state-ended { background:#64748B; } .cs-state-off { background:#B45309; }
 .campaign-card { transition: box-shadow .2s; }
 .campaign-card:hover { box-shadow: 0 4px 20px rgba(30,64,175,.10); }
 .cp-card { transition: background .15s; }

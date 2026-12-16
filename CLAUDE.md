@@ -650,6 +650,20 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   read as two currencies on the dashboard. Settled by the same window delta
   as the target payout. Not on the app's campaign *builder* yet (it shows
   rate as "target").
+- **The Campaigns page is three tabs: Live / History / Builder** (`?view=`;
+  opens on Live when one is running, else Builder). Live and History read
+  `services/campaigns.scoreboard` — one grouped query keyed on `Sale.campaign`,
+  the campaign that *priced* the sale, so it is exactly what the campaign paid
+  (rejected, out-of-window or switched-off sales carry none). Per campaign:
+  business, points earned, pending, a line per product, and every person
+  ranked by points with their slab standing. History = ended or switched off,
+  one `<details>` row each. The KPI strip reads the open tab only.
+- **A campaign's slab pool rolls up** (`CampaignProduct.sales_q`): the
+  cumulative in `_compute_campaign_points`, `live_challenges` and
+  `recompute_sibling_sales` count the product **and its sub-products**. Until
+  2026-12-16 they matched the exact plan, so a Health target never added
+  Mediclaim to PA and the dashboard card read ₹0 for every plan-level sale.
+  `clients.test.test_campaign_stats` pins it.
 - **What a live campaign means for one employee is `services/campaigns.live_challenges`**
   — the web dashboard's challenge cards and the app home's campaign cards
   (`active_campaigns`) both read it, so they show the same slabs and standing.

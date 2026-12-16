@@ -122,6 +122,22 @@ a.ki-kpi:hover { box-shadow: var(--ki-shadow); transform: translateY(-1px); }
 .ki-rtab:hover { color: var(--ki-text-primary); }
 .ki-rtab.active { color: var(--ki-primary); border-bottom-color: var(--ki-primary); }
 
+/* ─── Disclosure rows (native <details>): Future Points' FY → month,
+   Campaigns' history. Two levels, a caret, the figure pushed right. ─── */
+.fp-year > summary, .fp-month > summary { list-style:none; cursor:pointer;
+           display:flex; align-items:center; gap:.6rem; }
+.fp-year > summary::-webkit-details-marker,
+.fp-month > summary::-webkit-details-marker { display:none; }
+.fp-year > summary::before, .fp-month > summary::before {
+           content:"\25B8"; color:var(--ki-text-secondary); font-size:.8rem; }
+.fp-year[open] > summary::before, .fp-month[open] > summary::before { content:"\25BE"; }
+.fp-year > summary { padding:.75rem 1rem; font-weight:700; }
+.fp-year + .fp-year { border-top:1px solid var(--ki-card-border); }
+.fp-month > summary { padding:.55rem 1rem .55rem 2rem; font-weight:600;
+           background:var(--ki-bg, #f8f9fa); border-top:1px solid var(--ki-card-border); }
+.fp-amt { margin-left:auto; font-variant-numeric:tabular-nums; }
+.fp-sub { color:var(--ki-text-secondary); font-weight:500; font-size:.82rem; }
+
 /* ─── Field grid (label / value) ─── */
 .ki-fields {
   display: grid; gap: .1rem 2rem;

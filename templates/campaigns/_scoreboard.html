@@ -1,0 +1,88 @@
+{% load custom_filters %}
+{% comment %}
+  One campaign's scoreboard (services/campaigns.scoreboard): what it booked and
+  paid per product, then everyone on it ranked by points. Shared by the Live
+  cards and the History rows, so the two read the same figures.
+{% endcomment %}
+<div class="cs-sum">
+  <span><span class="k">Business</span> ₹{{ b.sold|inr }}</span>
+  <span><span class="k">Points earned</span> {{ b.earned|inr }}</span>
+  {% if b.pending_sales %}<span><span class="k">Pending approval</span> {{ b.pending|inr }} pts · {{ b.pending_sales }} sale{{ b.pending_sales|pluralize }}</span>{% endif %}
+  <span><span class="k">Approved sales</span> {{ b.sales }}</span>
+  <span><span class="k">Staff</span> {{ b.staff|length }}</span>
+</div>
+
+<h4 class="cs-h"><i class="bi bi-box-seam me-1"></i> By product</h4>
+<div class="ki-table-scroll">
+  <table class="ki-table">
+    <thead>
+      <tr>
+        <th>Product</th><th>Benefit</th><th class="text-end">Sales</th>
+        <th class="text-end">Business (₹)</th><th class="text-end">Points earned</th><th class="text-end">Pending pts</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for line in b.lines %}
+      <tr>
+        <td><strong>{{ line.product }}</strong></td>
+        <td class="text-muted">
+          {% if not line.cp %}Taken off the campaign
+          {% elif line.cp.benefit_type == "unit" %}{{ line.cp.points_per_unit|floatformat:"-3" }} pts per ₹{{ line.cp.unit_amount|inr }}
+          {% else %}{{ line.cp.get_benefit_type_display }}{% endif %}
+        </td>
+        <td class="text-end">{{ line.sales }}</td>
+        <td class="text-end">{{ line.sold|inr }}</td>
+        <td class="text-end"><strong>{{ line.earned|inr }}</strong></td>
+        <td class="text-end">{{ line.pending|inr }}</td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="6" class="text-muted">No products on this campaign.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h4 class="cs-h"><i class="bi bi-trophy me-1"></i> Staff standings</h4>
+{% if b.staff %}
+<div class="ki-table-scroll">
+  <table class="ki-table">
+    <thead>
+      <tr>
+        <th>#</th><th>Employee</th><th class="text-end">Sales</th><th class="text-end">Business (₹)</th>
+        <th class="text-end">Points earned</th><th class="text-end">Pending pts</th>
+        {% if b.staff.0.standings %}<th>Slab</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+    {% for p in b.staff %}
+      <tr>
+        <td>{{ forloop.counter }}</td>
+        <td>
+          {% if p.employee %}<a href="{% url 'clients:team_detail' p.employee.id %}">{{ p.employee }}</a>{% else %}—{% endif %}
+        </td>
+        <td class="text-end">{{ p.sales }}{% if p.pending_sales %} <span class="text-muted">+{{ p.pending_sales }} pending</span>{% endif %}</td>
+        <td class="text-end">{{ p.sold|inr }}</td>
+        <td class="text-end"><strong>{{ p.earned|inr }}</strong></td>
+        <td class="text-end">{{ p.pending|inr }}</td>
+        {% if p.standings %}
+        <td>
+          {% for st in p.standings %}
+          <div class="cs-slab">
+            {% if p.standings|length > 1 %}<strong>{{ st.product }}:</strong>{% endif %}
+            {% if st.current %}
+              {% if st.current.label %}{{ st.current.label }} · {% endif %}{% if st.rate %}{{ st.current.payout|floatformat:"-2" }} pts per ₹{{ st.unit_amount|inr }}{% else %}{{ st.current.payout|inr }} pts{% endif %}
+            {% else %}<span class="text-muted">below the first slab</span>{% endif %}
+            {% if st.top %}<span class="text-success">· top slab</span>
+            {% else %}<span class="text-muted">· ₹{{ st.amount_to_next|inr }} more → {% if st.rate %}{{ st.next_payout|floatformat:"-2" }} pts per ₹{{ st.unit_amount|inr }}{% else %}{{ st.next_payout|inr }} pts{% endif %}</span>{% endif %}
+          </div>
+          {% endfor %}
+        </td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="text-muted mb-0" style="font-size:.88rem;">No sales have been priced by this campaign yet.</p>
+{% endif %}

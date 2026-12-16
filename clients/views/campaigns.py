@@ -18,7 +18,11 @@ from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
+from django.utils import timezone
+
 from .. import permissions
+from ..services import campaigns as campaign_svc
+from ..templatetags.custom_filters import inr
 from ..models import (
     Campaign,
     CampaignProduct,
@@ -50,16 +54,47 @@ def _dec(value):
         return None
 
 
+def _kpis(boards, live):
+    """The strip reads the open tab's campaigns only, like the tracker's type tabs."""
+    total = lambda k: sum(b[k] for b in boards)
+    kpis = [
+        {"label": "Live campaigns" if live else "Campaigns", "value": len(boards), "color": "#4338CA"},
+        {"label": "Business", "value": f"₹{inr(total('sold'))}", "color": "#0369A1",
+         "sub": f"{total('sales')} approved sale{'s' if total('sales') != 1 else ''}"},
+        {"label": "Points earned", "value": inr(total("earned")), "color": "#15803D",
+         "sub": "on approved sales"},
+    ]
+    if live:
+        kpis.append({"label": "Pending approval", "value": inr(total("pending")), "color": "#B45309",
+                     "sub": f"{total('pending_sales')} sale{'s' if total('pending_sales') != 1 else ''} awaiting approval"})
+    return kpis
+
+
 @login_required
 def manage_campaigns(request):
-    """Campaigns builder page (admin only)."""
+    """Campaigns page (admin only): Live standings, History, and the Builder."""
     if not _can_manage(request):
         messages.error(request, "You do not have permission to access campaigns.")
         return redirect("clients:admin_dashboard")
 
-    campaigns = (
+    today = timezone.localdate()
+    campaigns = list(
         Campaign.objects.prefetch_related("products__slabs", "products__product_ref").all()
     )
+    boards = campaign_svc.scoreboard(campaigns, today)
+    for b in boards:
+        b["campaign"].state = b["status"]  # the builder card's chip
+    live = [b for b in boards if b["status"] == "live"]
+    history = sorted((b for b in boards if b["status"] in ("ended", "off")),
+                     key=lambda b: b["campaign"].end_date, reverse=True)
+
+    tabs = [("live", "Live", len(live)), ("history", "History", len(history)),
+            ("builder", "Builder", len(campaigns))]
+    view = request.GET.get("view")
+    if view not in {t[0] for t in tabs}:
+        # Nothing running → the reason to be here is to set something up.
+        view = "live" if live else "builder"
+
     # Main products only: a campaign on a category covers its sub-products.
     product_options = Product.objects.selectable().main().filter(
         domain__in=[Product.DOMAIN_SALE, Product.DOMAIN_BOTH],
@@ -68,7 +103,15 @@ def manage_campaigns(request):
     return render(
         request,
         "campaigns/manage_campaigns.html",
-        {"campaigns": campaigns, "product_options": product_options},
+        {
+            "view": view,
+            "tabs": [{"key": k, "label": label, "count": n, "active": k == view} for k, label, n in tabs],
+            "live": live,
+            "history": history,
+            "campaigns": campaigns,
+            "product_options": product_options,
+            "kpis": {"live": _kpis(live, True), "history": _kpis(history, False)}.get(view),
+        },
     )
 
 
