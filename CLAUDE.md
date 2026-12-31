@@ -673,6 +673,47 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   benefit type means, and gets today's live campaigns in its per-question line.
   `clients.test.test_campaign_rate` pins it.
 
+## A switched-off campaign is a draft (JFM 2027)
+
+- **Off = Draft.** `Campaign.is_active` False pays nothing (`_active_campaign_product`
+  reads it), shows employees nothing (`live_challenges`, the dashboards, the app,
+  Thunder via `assistant.LIVE_CAMPAIGN_ROWS`), and reaching the start date changes
+  neither. `campaigns.status` reads `draft` for off-and-not-over (Builder tab
+  only), `off` for off-and-over (History). **The builder creates every campaign
+  off** — it used to create them on, which would have made a campaign go live on
+  its start date unattended.
+- **Switching on/off is admin only, on the campaign's Preview page**
+  (`campaign_preview` → `campaign_switch`, ticked confirmation, AuditLog
+  `campaign.changed`). `update_campaign` refuses `is_active` — the app's old
+  builder switch now answers with that message. An ended campaign can't be
+  switched off: it would re-price its whole window.
+- **Switching re-prices the window** (`campaigns.reprice`, one transaction):
+  newest first, approved before pending. The slab engine pays each sale the
+  window value less what the *other* sales carry, so that order leaves every
+  earlier sale's points exactly as they were and the newest takes the
+  difference — a payout already made is never rewritten, and a sale is never
+  paid by the regular rule and the campaign both. Switched on after its start,
+  the admin may **count from today** instead; the start date moves to today.
+- **The Preview saves nothing** (`campaigns.priced`, `campaign_value`, `rank_of`):
+  per person, what the window's approved sales carry now against what the
+  campaign would pay, plus a try-an-amount box per line.
+- **A live campaign changes only on a confirmed request**: every builder
+  endpoint answers 409 `confirm_live` until re-posted with `confirm_live: true`
+  (the page's `apiPost` asks and re-posts), and every change, live or draft, is an
+  AuditLog row with before/after. A live date change re-prices the old ∪ new window.
+- **JFM 2027** (1 Jan – 31 Mar 2027) is made by `seed_jfm_campaign`, switched off;
+  re-running changes nothing. SIP = slab rate per ₹1,000 on the whole JFM total,
+  paid in full on approval (owner's call 2026-12-28: no instalment checks, no
+  top-up/restart/COB-folio rules): मावळा 50 → शिलेदार 60 (from ₹1,50,001) →
+  जुमलेदार 70 (₹3,00,001) → सुभेदार 75 (₹6,00,001) → सरनोबत 80 (₹10,00,000).
+  COB = 90 pts per ₹1,00,000 (0.09%) on approval; the other **0.18% is due 12
+  months after** and is to be *listed*, not tracked — phase 2. Everyone takes
+  part; the leaderboard is open to all (owner's call: competition); a new account
+  = a client created in the window with at least one approved sale, credited to
+  its first sale's seller. Phase 2 (targets, forts, traction cards, accounts,
+  leaderboard, COB Part 2 list, calculator) needs one migration and is not built.
+- `clients.test.test_campaign_jfm` pins it.
+
 ## The employee dashboard is a game (services/outlook)
 
 - **Order is the point** (owner's call, 2026-12-16): live campaigns first, then
@@ -1563,7 +1604,7 @@ signal there is, since the app is self-hosted with no Play Console.
 - Manual tools (intentionally not in CRONJOBS): `fix_phone_floats`, `fix_lead_wealth_targets`,
   `prod_readiness_check`, `recompute_client_holdings`,
   `backfill_insurance_policies`, `retirement_alerts --backlog`,
-  `seed_demo_tasks_links`, `seed_demo_crm`, `seed_life_rates`, `seed_health_slabs`,
+  `seed_demo_tasks_links`, `seed_demo_crm`, `seed_life_rates`, `seed_health_slabs`, `seed_jfm_campaign`,
   `seed_incentive_structure`, `clear_unreleased_ladder_bonus`.
   `clear_unreleased_ladder_bonus` is the one-off that took the FY prize back off
   the sales carrying it (2026-08-05). Dry run by default, `--apply` writes,

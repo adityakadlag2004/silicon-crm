@@ -116,8 +116,11 @@ class CampaignStatsTests(TestCase):
         self.client.force_login(self.admin)
         r = self.client.get(reverse("clients:manage_campaigns"))
         self.assertEqual(r.context["view"], "builder")
-        # A switched-off campaign is history, not live.
-        self.assertEqual({b["campaign"].name for b in r.context["history"]}, {"Winter Push", "Monsoon Drive"})
+        # Switched off inside its window is a draft: on the builder, not live and not history.
+        self.assertEqual({b["campaign"].name for b in r.context["history"]}, {"Monsoon Drive"})
+        self.assertEqual(r.context["live"], [])
+        self.assertIn("Draft – not live", self.client.get(reverse("clients:manage_campaigns") + "?view=builder")
+                      .content.decode())
 
     def test_employees_cannot_open_it(self):
         self.client.force_login(self.rep.user)

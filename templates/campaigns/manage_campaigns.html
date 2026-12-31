@@ -80,7 +80,8 @@
 
 {% else %}
 <p class="text-muted mb-4" style="font-size:.92rem;">
-  Run <strong>time-bound, product-wise promotions</strong>. While a campaign is active, sales of its products
+  Run <strong>time-bound, product-wise promotions</strong>. A new campaign starts as a <strong>draft</strong> —
+  it pays nothing until an admin switches it on from its Preview. While a campaign is live, sales of its products
   (dated inside the window) earn the campaign benefit instead of the regular incentive rule. After the period
   ends, sales automatically revert to the regular mechanism. A product can only be in one campaign per date range.
 </p>
@@ -94,24 +95,26 @@
       <div>
         <h3 class="mb-1" style="font-size:1.15rem;font-weight:700;color:var(--ki-dark);">
           <i class="bi bi-megaphone-fill me-1" style="color:var(--ki-primary);"></i> {{ campaign.name }}
-          <span class="badge cs-state-{{ campaign.state }}" style="font-size:.7rem;vertical-align:middle;">{% if campaign.state == "off" %}Switched off{% else %}{{ campaign.state|capfirst }}{% endif %}</span>
+          <span class="badge cs-state-{{ campaign.state }}" style="font-size:.7rem;vertical-align:middle;">{% if campaign.state == "off" %}Switched off{% elif campaign.state == "draft" %}Draft – not live{% else %}{{ campaign.state|capfirst }}{% endif %}</span>
         </h3>
         <div style="font-size:.85rem;color:#64748b;">
           <i class="bi bi-calendar-range me-1"></i>
           {{ campaign.start_date|date:"d M Y" }} &ndash; {{ campaign.end_date|date:"d M Y" }}
-          {% if campaign.state != "upcoming" %}
+          {% if campaign.state != "upcoming" and campaign.state != "draft" %}
           · <a href="?view={% if campaign.state == "live" %}live{% else %}history{% endif %}#camp-{{ campaign.id }}"><i class="bi bi-bar-chart"></i> Stats</a>
           {% endif %}
         </div>
         {% if campaign.description %}<div class="text-muted mt-1" style="font-size:.85rem;">{{ campaign.description }}</div>{% endif %}
+        {% if not campaign.is_active %}<div class="mt-1" style="font-size:.78rem;font-weight:800;color:#92400E;letter-spacing:.03em;"><i class="bi bi-cone-striped"></i> DRAFT – NOT LIVE · pays nothing, employees can't see it</div>{% endif %}
       </div>
       <div class="d-flex align-items-center gap-2">
-        <div class="form-check form-switch mb-0">
-          <input class="form-check-input" type="checkbox" id="campaign-active-{{ campaign.id }}" {% if campaign.is_active %}checked{% endif %} onchange="toggleCampaignActive({{ campaign.id }})">
-          <label class="form-check-label" for="campaign-active-{{ campaign.id }}" style="font-size:.8rem;">
-            <span id="campaign-badge-{{ campaign.id }}" class="badge {% if campaign.is_active %}bg-success{% else %}bg-secondary{% endif %}">{{ campaign.is_active|yesno:"Active,Inactive" }}</span>
-          </label>
-        </div>
+        {% comment %}
+          No on/off switch here: a campaign is switched on or off from its
+          Preview, which shows the money that moves first (admins only).
+        {% endcomment %}
+        <a href="{% url 'clients:campaign_preview' campaign.id %}" class="ki-btn {% if campaign.is_active %}ki-btn-secondary{% else %}ki-btn-primary{% endif %}" style="padding:4px 10px;font-size:.8rem;">
+          <i class="bi bi-eye"></i> Preview{% if not campaign.is_active %} &amp; switch on{% endif %}
+        </a>
         <button class="ki-btn ki-btn-secondary" style="padding:4px 8px;font-size:.8rem;"
           onclick="editCampaign({{ campaign.id }}, '{{ campaign.name|escapejs }}', '{{ campaign.description|escapejs }}', '{{ campaign.start_date|date:"Y-m-d" }}', '{{ campaign.end_date|date:"Y-m-d" }}')" title="Edit Campaign">
           <i class="bi bi-pencil"></i>
@@ -386,6 +389,11 @@ async function apiPost(url, body) {
     body: JSON.stringify(body),
   });
   const data = await res.json();
+  // A live campaign changes only on a confirmed request (views._live_guard).
+  if (res.status === 409 && data.confirm_live && !body.confirm_live) {
+    if (!confirm(data.error + '\n\nSave this change? It is recorded in the audit log.')) throw new Error('Not saved.');
+    return apiPost(url, { ...body, confirm_live: true });
+  }
   if (!res.ok || data.error) throw new Error(data.error || 'Request failed');
   return data;
 }
@@ -433,20 +441,6 @@ async function submitCampaign() {
     // Builder, wherever it was added from: products and slabs are set up there.
     setTimeout(() => { location.href = '?view=builder'; }, 700);
   } catch (e) { showToast(e.message, false); }
-}
-
-async function toggleCampaignActive(id) {
-  const active = document.getElementById(`campaign-active-${id}`).checked;
-  try {
-    await apiPost(URLS.updateCampaign(id), { is_active: active });
-    const badge = document.getElementById(`campaign-badge-${id}`);
-    badge.className = 'badge ' + (active ? 'bg-success' : 'bg-secondary');
-    badge.textContent = active ? 'Active' : 'Inactive';
-    showToast(active ? 'Campaign activated.' : 'Campaign deactivated.');
-  } catch (e) {
-    document.getElementById(`campaign-active-${id}`).checked = !active;
-    showToast(e.message, false);
-  }
 }
 
 function deleteCampaign(id, name) {
@@ -617,6 +611,7 @@ if (location.hash) {
 .cs-slab { font-size:.82rem; white-space:nowrap; }
 .cs-state-live { background:#15803D; } .cs-state-upcoming { background:#0369A1; }
 .cs-state-ended { background:#64748B; } .cs-state-off { background:#B45309; }
+.cs-state-draft { background:#92400E; }
 .campaign-card { transition: box-shadow .2s; }
 .campaign-card:hover { box-shadow: 0 4px 20px rgba(30,64,175,.10); }
 .cp-card { transition: background .15s; }

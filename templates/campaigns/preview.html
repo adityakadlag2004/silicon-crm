@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+{% load custom_filters %}
+{% block title %}{{ camp.name }} · Preview{% endblock %}
+{% block page_title %}Campaign Preview{% endblock %}
+{% block content %}
+{% comment %}
+  campaign_preview: what the campaign pays on the real sales in its window and
+  on typed-in amounts, read through services/campaigns (priced, campaign_value,
+  rank_of). Nothing on this page saves anything except the switch form, which
+  posts to campaign_switch (admins only).
+{% endcomment %}
+
+{% if state == "draft" %}
+<div class="cp-banner cp-banner-draft" role="status">
+  <i class="bi bi-cone-striped"></i> DRAFT – NOT LIVE
+  <span>Regular incentives apply. Employees can't see this campaign, and reaching {{ camp.start_date|date:"d M Y" }} doesn't switch it on.</span>
+</div>
+{% elif state == "live" or state == "upcoming" %}
+<div class="cp-banner cp-banner-live" role="status">
+  <i class="bi bi-broadcast"></i> LIVE
+  <span>These rates replace the regular incentive on its products for sales dated {{ camp.start_date|date:"d M Y" }} – {{ camp.end_date|date:"d M Y" }}.</span>
+</div>
+{% else %}
+<div class="cp-banner" role="status"><i class="bi bi-clock-history"></i> {{ state|upper }}</div>
+{% endif %}
+
+<div class="ki-card mb-3">
+  <h2 class="ki-section-title mb-1"><i class="bi bi-megaphone"></i> {{ camp.name }}</h2>
+  <div class="text-muted" style="font-size:.88rem;">
+    <i class="bi bi-calendar-range me-1"></i>{{ camp.start_date|date:"d M Y" }} &ndash; {{ camp.end_date|date:"d M Y" }}
+    · <a href="{% url 'clients:manage_campaigns' %}?view=builder#campaign-card-{{ camp.id }}"><i class="bi bi-sliders"></i> Edit setup</a>
+  </div>
+  {% if camp.description %}<p class="mt-2 mb-0" style="white-space:pre-line;">{{ camp.description }}</p>{% endif %}
+
+  <div class="ki-grid-2 mt-3">
+    {% for cp in lines %}
+    <div class="ki-card" style="background:var(--ki-body);">
+      <strong>{{ cp.product_ref.name }}</strong>
+      <span class="text-muted" style="font-size:.82rem;"> · {{ cp.get_benefit_type_display }}</span>
+      {% if cp.benefit_type == "unit" %}
+      <div class="mt-1">{{ cp.points_per_unit|floatformat:"-3" }} pts per ₹{{ cp.unit_amount|inr }}</div>
+      {% else %}
+      <div class="ki-table-scroll mt-1">
+        <table class="ki-table">
+          <thead><tr><th>Slab</th><th class="text-end">From (₹)</th><th class="text-end">{% if cp.benefit_type == "rate" %}Pts per ₹{{ cp.unit_amount|inr }}{% else %}Payout{% endif %}</th></tr></thead>
+          <tbody>
+          {% for s in cp.slabs.all|dictsort:"threshold" %}
+            <tr><td>{{ s.label|default:"—" }}</td><td class="text-end">{{ s.threshold|inr }}</td><td class="text-end">{{ s.payout|floatformat:"-2" }}</td></tr>
+          {% empty %}
+            <tr><td colspan="3" class="text-muted">No slabs yet.</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+    {% empty %}
+    <p class="text-muted mb-0">No products on this campaign yet.</p>
+    {% endfor %}
+  </div>
+</div>
+
+{% if lines %}
+<div class="ki-card mb-3">
+  <h3 class="cs-h mt-0"><i class="bi bi-calculator me-1"></i> Try an amount</h3>
+  <p class="text-muted" style="font-size:.85rem;">A person's total for the whole campaign. Nothing is saved.</p>
+  <form method="get" class="row g-2 align-items-end">
+    {% for t in tries %}
+    <div class="col-12 col-md-4">
+      <label class="form-label fw-semibold" for="try_{{ t.cp.pk }}">{{ t.cp.product_ref.name }} total (₹)</label>
+      <input type="number" step="1" min="0" class="form-control" id="try_{{ t.cp.pk }}" name="try_{{ t.cp.pk }}" value="{{ t.amount|default_if_none:'' }}">
+      {% if t.points is not None %}
+      <div class="mt-1"><strong>{{ t.points|inr }} pts</strong>{% if t.rank %} · {{ t.rank }}{% endif %}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+    <div class="col-12 col-md-auto"><button class="ki-btn ki-btn-primary"><i class="bi bi-play"></i> Calculate</button></div>
+  </form>
+</div>
+{% endif %}
+
+<div class="ki-card mb-3">
+  <h3 class="cs-h mt-0"><i class="bi bi-people me-1"></i> On the real sales</h3>
+  <p class="text-muted" style="font-size:.85rem;">
+    Approved sales dated {{ camp.start_date|date:"d M Y" }} – {{ camp.end_date|date:"d M Y" }}.
+    <strong>Now</strong> is what those sales carry today; <strong>Campaign</strong> is what they'd carry with it live.
+  </p>
+  {% if rows %}
+  <div class="ki-table-scroll">
+    <table class="ki-table">
+      <thead>
+        <tr>
+          <th>Employee</th>
+          {% for cp in lines %}<th>{{ cp.product_ref.name }}</th>{% endfor %}
+          <th class="text-end">Now</th>
+          <th class="text-end">Campaign{% if late %} (from {{ camp.start_date|date:"d M" }}){% endif %}</th>
+          {% if late %}<th class="text-end">Campaign (from today)</th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+      {% for r in rows %}
+        <tr>
+          <td><strong>{{ r.employee }}</strong></td>
+          {% for c in r.cells %}
+          <td>{% if c %}₹{{ c.total|inr }} · {{ c.points|inr }} pts{% if c.rank %}<br><span class="text-muted" style="font-size:.8rem;">{{ c.rank }}</span>{% endif %}{% else %}—{% endif %}</td>
+          {% endfor %}
+          <td class="text-end">{{ r.now|inr }}</td>
+          <td class="text-end"><strong>{{ r.from_start|inr }}</strong></td>
+          {% if late %}<td class="text-end"><strong>{{ r.from_today|inr }}</strong></td>{% endif %}
+        </tr>
+      {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <th colspan="{{ lines|length|add:1 }}">Total</th>
+          <th class="text-end">{{ totals.now|inr }}</th>
+          <th class="text-end">{{ totals.from_start|inr }}</th>
+          {% if late %}<th class="text-end">{{ totals.from_today|inr }}</th>{% endif %}
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+  {% else %}
+  <p class="text-muted mb-0">No approved sales of these products in the window yet.</p>
+  {% endif %}
+</div>
+
+{% if can_switch %}
+<div class="ki-card mb-3">
+  {% if not camp.is_active %}
+  <h3 class="cs-h mt-0"><i class="bi bi-toggle-on me-1"></i> Switch on</h3>
+  <form method="post" action="{% url 'clients:campaign_switch' camp.id %}">
+    {% csrf_token %}
+    <input type="hidden" name="to" value="on">
+    {% if late %}
+    <div class="mb-2">
+      <div class="form-check">
+        <input class="form-check-input" type="radio" name="count_from" id="cf-start" value="start" checked>
+        <label class="form-check-label" for="cf-start">Count sales from {{ camp.start_date|date:"d M Y" }} — total {{ totals.from_start|inr }} pts</label>
+      </div>
+      <div class="form-check">
+        <input class="form-check-input" type="radio" name="count_from" id="cf-today" value="today">
+        <label class="form-check-label" for="cf-today">Count from today, {{ today|date:"d M Y" }} — total {{ totals.from_today|inr }} pts (earlier sales keep their regular points; the start date moves to today)</label>
+      </div>
+    </div>
+    {% endif %}
+    <div class="form-check mb-2">
+      <input class="form-check-input" type="checkbox" name="confirm" value="yes" id="cf-confirm" required>
+      <label class="form-check-label" for="cf-confirm">
+        I understand: its rates replace the regular incentive on these products, employees will see it, and
+        {{ to_reprice }} sale{{ to_reprice|pluralize }} already in the window will be re-priced.
+      </label>
+    </div>
+    <button class="ki-btn ki-btn-primary"><i class="bi bi-broadcast"></i> Switch on</button>
+  </form>
+  {% elif can_switch_off %}
+  <h3 class="cs-h mt-0"><i class="bi bi-toggle-off me-1"></i> Switch off</h3>
+  <form method="post" action="{% url 'clients:campaign_switch' camp.id %}">
+    {% csrf_token %}
+    <input type="hidden" name="to" value="off">
+    <div class="form-check mb-2">
+      <input class="form-check-input" type="checkbox" name="confirm" value="yes" id="cf-confirm" required>
+      <label class="form-check-label" for="cf-confirm">
+        I understand: {{ to_reprice }} sale{{ to_reprice|pluralize }} in the window go back to the regular incentive, and employees stop seeing it.
+      </label>
+    </div>
+    <button class="ki-btn ki-btn-secondary"><i class="bi bi-toggle-off"></i> Switch off</button>
+  </form>
+  {% else %}
+  <p class="text-muted mb-0">This campaign has ended. Its sales keep the campaign rate.</p>
+  {% endif %}
+</div>
+{% endif %}
+
+<style>
+.cp-banner { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .8rem; padding:.7rem 1rem; border-radius:10px;
+  margin-bottom:1rem; font-weight:800; letter-spacing:.03em; background:#E2E8F0; color:#334155; }
+.cp-banner span { font-weight:500; letter-spacing:0; font-size:.88rem; }
+.cp-banner-draft { background:#FEF3C7; color:#92400E; border:1px solid #F59E0B; }
+.cp-banner-live { background:#DCFCE7; color:#166534; border:1px solid #22C55E; }
+.cs-h { font-size:.95rem; font-weight:700; color:var(--ki-dark); margin:1rem 0 .4rem; }
+</style>
+{% endblock %}

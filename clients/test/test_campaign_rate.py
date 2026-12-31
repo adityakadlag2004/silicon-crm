@@ -56,7 +56,9 @@ class CampaignRateSlabTests(TestCase):
 
     def test_builder_accepts_rate_and_a_zero_point_slab(self):
         self.client.force_login(self.user)
-        camp = Campaign.objects.create(name="Next", start_date=date(2027, 1, 1), end_date=date(2027, 1, 31))
+        # Set up as the builder makes it: a draft, so its edits need no confirming.
+        camp = Campaign.objects.create(name="Next", start_date=date(2027, 1, 1), end_date=date(2027, 1, 31),
+                                       is_active=False)
         r = self.client.post(reverse("clients:add_campaign_product", args=[camp.id]), json.dumps(
             {"product_id": self.sip.id, "benefit_type": "rate", "unit_amount": "1000"}),
             content_type="application/json")

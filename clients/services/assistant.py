@@ -71,11 +71,14 @@ HIDDEN_MODELS = {"PushDevice", "AppDeviceStatus", "SavedTaskFilter"}
 SECRET_FIELDS = {"salary"}  # admins only (owner's call 2026-12-01)
 # What a plain employee reads in full: every client and what hangs off a
 # client (the profile is open to everyone), plus the catalog and directory,
-# and the campaigns (their slabs are on every employee's dashboard).
+# and the campaigns (their slabs are on every employee's dashboard) — the
+# switched-on ones only (LIVE_CAMPAIGN_ROWS): a switched-off campaign is a draft.
 # Their own rows of the tables in `_own_rows`; nothing else.
 OPEN_MODELS = {"Client", "Family", "InsurancePolicy", "InsuranceClaim", "ClaimActivity", "ClaimDocument",
                "ExternalPolicy", "TaxHarvest", "Product", "Branch", "TaskCategory", "Employee", "User",
                "Campaign", "CampaignProduct", "CampaignSlab"}
+LIVE_CAMPAIGN_ROWS = {"Campaign": Q(is_active=True), "CampaignProduct": Q(campaign__is_active=True),
+                      "CampaignSlab": Q(campaign_product__campaign__is_active=True)}
 AGGREGATES = {"count": Count, "sum": Sum, "avg": Avg, "min": Min, "max": Max}
 
 # Model -> detail page, so every row the bot cites can be linked.
@@ -128,6 +131,9 @@ class Scope:
         self.limited = not admin and not permissions.is_manager(user)
         # No employee profile: OPEN_MODELS only (Q(employee=None) would match unassigned rows)
         self.rows = _own_rows(emp, user.pk) if self.limited and emp else {}
+        if self.limited:
+            # A switched-off campaign is a draft, and a draft is the admin's alone.
+            self.rows.update(LIVE_CAMPAIGN_ROWS)
 
     def readable(self, model_name):
         return not self.limited or model_name in OPEN_MODELS or model_name in self.rows

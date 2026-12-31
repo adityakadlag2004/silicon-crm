@@ -119,12 +119,80 @@ def _slab_progress(cp, cumulative):
 
 
 def status(camp, today):
-    """live / upcoming / ended / off — off is switched off inside its window."""
+    """draft / live / upcoming / ended / off.
+
+    Switched off and not yet over is a **draft**: it pays nothing, employees
+    see nothing, and reaching its start date changes neither — only an admin
+    switching it on does. Off once its window has passed is history."""
+    if not camp.is_active:
+        return "draft" if camp.end_date >= today else "off"
     if camp.start_date > today:
         return "upcoming"
     if camp.end_date < today:
         return "ended"
-    return "live" if camp.is_active else "off"
+    return "live"
+
+
+def rank_of(cp, total):
+    """The slab label a window total sits on ("सुभेदार (Subhedar)"), or ""."""
+    slab = next((s for s in sorted(cp.slabs.all(), key=lambda s: s.threshold, reverse=True)
+                 if Decimal(total or 0) >= s.threshold), None)
+    return slab.label if slab else ""
+
+
+def priced(camp, start):
+    """What the campaign pays on its approved sales dated ``start`` → its end,
+    per person — and what those sales carry today. Read only: nothing is saved,
+    so the Preview can be run as often as anyone likes.
+
+    {employee_id: {"employee", "now", "campaign", "lines": {cp_id: {...}}}}"""
+    out = {}
+    for cp in camp.products.all():
+        rows = (Sale.objects.filter(cp.sales_q(), status=Sale.STATUS_APPROVED,
+                                    date__range=[start, camp.end_date])
+                .order_by().values("employee_id")
+                .annotate(total=Sum("amount"), now=Sum("points"), n=Count("id")))
+        for r in rows:
+            p = out.setdefault(r["employee_id"], {"lines": {}, "now": Decimal("0"), "campaign": Decimal("0")})
+            pts = campaign_value(cp, r["total"])
+            p["lines"][cp.pk] = {"total": r["total"], "sales": r["n"], "now": r["now"],
+                                 "points": pts, "rank": rank_of(cp, r["total"])}
+            p["now"] += r["now"]
+            p["campaign"] += pts
+    people = Employee.objects.select_related("user").in_bulk(out)
+    for emp_id, p in out.items():
+        p["employee"] = people.get(emp_id)
+    return out
+
+
+def window_sales(camp, start, end):
+    """Approved and pending sales of the campaign's products dated start–end."""
+    q = Q()
+    for cp in camp.products.all():
+        q |= cp.sales_q()
+    if not q:
+        return Sale.objects.none()
+    return Sale.objects.filter(q, date__range=[start, end]).exclude(status=Sale.STATUS_REJECTED)
+
+
+def reprice(camp, start, end):
+    """Re-run points on every sale of the campaign's products dated
+    ``start``–``end``, after it is switched on or off or its dates move, so no
+    sale is left on the other side's rate — or paid by both.
+
+    Newest first, approved before pending. The slab engine pays each sale the
+    window's value less what the *other* sales already carry, so this order
+    leaves every earlier sale's points exactly as they were (a payout already
+    made is never rewritten) and the newest sale takes the difference. Pending
+    sales go last so their estimate is read off the settled total. Returns the
+    number of sales re-priced."""
+    sales = window_sales(camp, start, end).select_related("product_ref", "employee")
+    n = 0
+    for status_ in (Sale.STATUS_APPROVED, Sale.STATUS_PENDING):
+        for sale in sales.filter(status=status_).order_by("-date", "-id"):
+            sale.save()
+            n += 1
+    return n
 
 
 def _tally():
