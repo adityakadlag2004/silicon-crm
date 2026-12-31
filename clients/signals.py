@@ -5,6 +5,12 @@ from .models import Sale, Client, Notification, Employee, Product, AuditLog, Lea
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 
+# What update_client_status derives — and the only columns it may write.
+# lumsum_investment is deliberately absent: it is curated, never derived.
+HOLDINGS_FIELDS = ("sip_amount", "life_cover", "health_cover", "motor_insured_value", "pms_amount",
+                   "sip_status", "life_status", "health_status", "motor_status", "pms_status")
+
+
 @receiver([post_save, post_delete], sender=Sale)
 def update_client_status(sender, instance, **kwargs):
     """Recompute what a client holds from their approved sales.
@@ -68,7 +74,13 @@ def update_client_status(sender, instance, **kwargs):
     client.motor_status = (client.motor_insured_value > 0
                            or _holds("MOTOR_INS", "Motor Insurance"))
 
-    client.save()
+    # Write only what was derived. `client` is the sale's own copy, loaded
+    # whenever the sale was; client.save() wrote every column of that copy
+    # back, silently undoing any edit made to the client since (a phone fixed,
+    # a remapping, a curated lumpsum) and stamping edited_at, so every client
+    # with a sale read as "edited". An update also can't resurrect a client
+    # deleted underneath the sale, which a full save() would re-insert.
+    Client.objects.filter(pk=client.pk).update(**{f: getattr(client, f) for f in HOLDINGS_FIELDS})
 
 
 @receiver(post_save, sender=Notification)

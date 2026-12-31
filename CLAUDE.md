@@ -150,6 +150,13 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   194 clients whose registrations had all ceased read ₹0 whatever they had
   bought. The whole Mutual Funds / RTA module was removed on 2026-09-02 (see
   "The Mutual Funds module is gone" below), so there is now one writer.
+- **It writes only what it derives** (`signals.HOLDINGS_FIELDS`, one queryset
+  update — the sweep reads the same tuple). It used to `client.save()` the
+  sale's own copy of the client, which wrote every column of that copy back:
+  an edit made since (name, phone, mapping, the curated lumpsum) was silently
+  undone, every client with a sale got `edited_at` stamped as if a person had
+  edited it, and a client deleted underneath a sale could be re-inserted.
+  Never go back to a full save here.
 - **The signal only fires on a Sale save**, so changing what it derives leaves
   every existing row stale. `manage.py recompute_client_holdings` sweeps the
   book (dry run by default, `--apply` writes, idempotent). Its dry run does the

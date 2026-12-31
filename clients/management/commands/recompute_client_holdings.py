@@ -13,12 +13,7 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 
 from clients.models import Client, Sale
-from clients.signals import update_client_status
-
-# lumsum_investment is intentionally absent — it is hand-curated, not derived.
-FIELDS = ["sip_amount", "life_cover", "health_cover",
-          "motor_insured_value", "pms_amount", "sip_status", "life_status",
-          "health_status", "motor_status", "pms_status"]
+from clients.signals import HOLDINGS_FIELDS as FIELDS, update_client_status
 
 
 class Command(BaseCommand):

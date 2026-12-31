@@ -45,6 +45,21 @@ class ClientHoldingsTests(TestCase):
         c.refresh_from_db()
         self.assertEqual(c.lumsum_investment, Decimal("1076608.63"))
 
+    def test_a_sale_save_never_writes_back_a_stale_copy_of_the_client(self):
+        """The sale holds its own copy of the client. Saving the sale used to
+        save that whole copy, undoing whatever changed on the client since."""
+        c = Client.objects.create(name="Stale Copy")
+        sale = _sale(c, self.emp, self.sip, "2000")              # sale.client is `c`, now stale
+        Client.objects.filter(pk=c.pk).update(name="Renamed", phone="9876543210",
+                                              lumsum_investment=Decimal("5000"))
+        sale.amount = Decimal("3000")
+        sale.save()
+        fresh = Client.objects.get(pk=c.pk)
+        self.assertEqual((fresh.name, fresh.phone, fresh.lumsum_investment),
+                         ("Renamed", "9876543210", Decimal("5000")))
+        self.assertEqual((fresh.sip_amount, fresh.sip_status), (Decimal("3000"), True))
+        self.assertIsNone(fresh.edited_at)                       # a sale is not an edit of the client
+
     def test_lumpsum_sales_show_on_the_profile_from_the_sales_book(self):
         """The profile does not read the column — holdings.portfolio computes
         the line live, which is what the owner actually asked for."""
