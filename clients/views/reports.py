@@ -6,6 +6,7 @@ from calendar import month_name, monthrange
 from urllib.parse import urlencode
 
 from django.shortcuts import render, redirect
+from django.utils import timezone
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.http import HttpResponseForbidden
@@ -18,7 +19,6 @@ _ANNUAL_SLICE = ExpressionWrapper(
     F("amount") / F("policy_years"),
     output_field=DecimalField(max_digits=16, decimal_places=4),
 )
-from django.utils.timezone import now
 
 from .. import permissions
 from ..models import (
@@ -97,7 +97,7 @@ def business_overview_data(base, period="month", columns=6, today=None,
     bucket is appended only if unmapped-product sales exist in the window.
     """
     if today is None:
-        today = now().date()
+        today = timezone.localdate()
     if period not in PERIODS:
         period = "month"
     try:
@@ -299,7 +299,7 @@ def business_overview(request):
 def employee_past_performance(request):
     """Line chart of monthly points (last 12 months) for the logged-in employee."""
     emp = request.user.employee
-    today = now().date()
+    today = timezone.localdate()
     months = _last_n_months(today, n=12)
 
     labels = []
@@ -431,7 +431,7 @@ def admin_past_performance(request, n_months=12):
     if is_manager and not permissions.can(request.user, "employee_performance"):
         return HttpResponseForbidden("Manager not allowed to view performance.")
 
-    today = now().date()
+    today = timezone.localdate()
     months = _last_n_months(today, n=n_months)
 
     year_options = sorted({y for (y, _) in months}, reverse=True)
@@ -706,7 +706,7 @@ def monthly_business_report(request, mode="month"):
     if not permissions.is_admin_or_manager(request.user):
         return HttpResponseForbidden("Access denied")
 
-    today = date.today()
+    today = timezone.localdate()
     daily = mode == "day"
     sel_date = today
     branches = list(Branch.objects.all())
@@ -750,7 +750,7 @@ def celebration_certificates(request):
     like the celebration section it prints."""
     if not permissions.is_admin(request.user):
         return HttpResponseForbidden("Admins only.")
-    sel_year, sel_month = _sel_month(request, date.today())
+    sel_year, sel_month = _sel_month(request, timezone.localdate())
     cel = business_report.celebration(sel_year, sel_month)
     return render(request, "reports/celebration_certificates.html", {
         "awards": business_report.awards(cel),
@@ -1130,7 +1130,7 @@ def business_analytics(request):
 
         return redirect(request.get_full_path())
 
-    today = date.today()
+    today = timezone.localdate()
     view_mode = request.GET.get("view", "monthly")
     if view_mode not in ("monthly", "annual"):
         view_mode = "monthly"

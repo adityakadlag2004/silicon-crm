@@ -20,12 +20,6 @@ def _today(d):
     return mock.patch("django.utils.timezone.localdate", return_value=d)
 
 
-def _dash_day(d):
-    """The employee dashboard reads ``now().date()``, not localdate."""
-    return mock.patch("clients.views.dashboards.now",
-                      return_value=timezone.make_aware(datetime.combine(d, datetime.min.time().replace(hour=12))))
-
-
 def _quiet(*args):
     call_command(*args, stdout=open("/dev/null", "w"))
 
@@ -172,7 +166,7 @@ class BoardTests(TestCase):
         self.assertEqual(r.context["tab"], "points")                         # opens on all points
         self.assertContains(r, "20,190")
         self.client.force_login(self.rep.user)
-        with _today(date(2027, 1, 20)), _dash_day(date(2027, 1, 20)):
+        with _today(date(2027, 1, 20)):
             dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()
         self.assertIn("points in the campaign", dash)
         self.assertIn("20,190", dash)
@@ -214,10 +208,71 @@ class BoardTests(TestCase):
         for text in ("शिलेदार (Shiledar)", "2.25% band", "₹300,000 FY", "paid after March"):
             self.assertIn(text, html)
         self.client.force_login(self.rep.user)
-        with _today(date(2027, 1, 20)), _dash_day(date(2027, 1, 20)):
+        with _today(date(2027, 1, 20)):
             dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()
         self.assertIn("2.25% band", dash)
         self.assertIn("₹300,000 FY", dash)
+
+    # ── Health and Life are IN the campaign, on their regular incentive ───
+    def test_health_and_life_lines_show_in_the_campaign_and_pay_as_before(self):
+        from clients.models import CampaignProduct
+        from clients.services import campaigns as svc
+        regular = {cp.product_ref.code: cp for cp in self.camp.products.filter(benefit_type="regular")}
+        self.assertEqual(set(regular), {"HEALTH_INS", "LIFE_INS"})               # the seed put them in
+        health = self._sale("HEALTH_INS", "100000", date(2027, 1, 12), policy_type="fresh")
+        self.client.force_login(self.admin.user)
+        with _today(date(2027, 1, 20)):
+            self.client.post(reverse("clients:campaign_switch", args=[self.camp.id]), {"to": "on", "confirm": "yes"})
+        self.camp.refresh_from_db()
+        log = AuditLog.objects.filter(summary__contains="switched on").latest("created_at")
+        self.assertEqual(log.details["after"]["repriced_sales"], 0)              # a regular line re-prices nothing
+        life = self._sale("LIFE_INS", "100000", date(2027, 1, 13))
+        for sale in (Sale.objects.get(pk=health.pk), life):
+            self.assertIsNone(sale.campaign_id)                                  # the regular rule priced it
+        self.assertEqual((Sale.objects.get(pk=health.pk).points, life.points), (D("2000"), D("1750")))
+
+        cards = {c["product"]: c for c in svc.live_challenges(self.rep, date(2027, 1, 20))}
+        self.assertEqual((cards["Health Insurance"]["benefit_type"], cards["Health Insurance"]["earned_points"]),
+                         ("regular", D("2000")))
+        self.assertEqual(cards["Life Insurance"]["earned_points"], D("1750"))
+        board = svc.scoreboard([Campaign.objects.prefetch_related("products__slabs", "products__product_ref")
+                                .get(pk=self.camp.pk)], date(2027, 1, 20))[0]
+        lines = {l["product"]: l for l in board["lines"]}
+        self.assertEqual((lines["Health Insurance"]["sold"], lines["Health Insurance"]["earned"]),
+                         (D("100000"), D("2000")))
+        self.assertEqual(board["staff"][0]["earned"], D("3750"))
+
+        with _today(date(2027, 1, 20)):
+            html = self.client.get(reverse("clients:manage_campaigns") + "?view=live").content.decode()
+            self.assertIn("Regular incentive (unchanged)", html)
+            preview = self.client.get(reverse("clients:campaign_preview", args=[self.camp.id]))
+            self.assertContains(preview, "Its regular incentive pays it, unchanged")
+            self.client.force_login(self.rep.user)
+            dash = self.client.get(reverse("clients:employee_dashboard"))
+            app = self.client.get(reverse("clients:app_dashboard")).json()
+        self.assertContains(dash, "Regular incentive — unchanged")
+        app_products = {p["product"] for c in app["active_campaigns"] for p in c["products"]}
+        self.assertEqual(app_products, {"SIP", "COB"})                           # the app has no card for it yet
+
+    def test_a_regular_line_needs_no_unit_and_the_calculators_keep_the_rule(self):
+        from clients.models import CampaignProduct
+        CampaignProduct.objects.filter(campaign=self.camp, benefit_type="regular").delete()
+        self.client.force_login(self.admin.user)
+        r = self.client.post(reverse("clients:add_campaign_product", args=[self.camp.id]),
+                             '{"product_id": %d, "benefit_type": "regular"}' % self.p["HEALTH_INS"].id,
+                             content_type="application/json")
+        self.assertEqual(r.status_code, 200, r.content)
+        rule = IncentiveRule.objects.get(product="Health Insurance")
+        r = self.client.get(reverse("clients:incentive_structure"),
+                            {"rule": rule.id, "amount": "100000", "campaign": self.camp.id})
+        self.assertEqual(r.context["trial"]["result"]["total"], D("2000"))      # the regular 2%
+        self.assertIn("regular incentive, unchanged", r.context["trial"]["result"]["basis"])
+        self._live()
+        self.client.force_login(self.rep.user)
+        with _today(date(2027, 1, 20)):
+            r = self.client.get(reverse("clients:incentive_calculator"), {"rule_0": rule.id, "amount_0": "100000"})
+        line = next(l for l in r.context["lines"] if l["rule"].pk == rule.pk)
+        self.assertNotIn("campaign", line)                                       # quoted off the rule
 
     # ── COB part 2 ─────────────────────────────────────────────────────────
     def test_cob_part_2_is_listed_a_year_on(self):
@@ -255,14 +310,13 @@ class BoardTests(TestCase):
             self.assertContains(r, "2,50,000")
             self.assertContains(self.client.get(reverse("clients:campaign_board") + "?tab=sip"), "शिलेदार")
             self.assertContains(self.client.get(reverse("clients:campaign_board") + "?tab=accounts"), "Pending")
-            with _dash_day(date(2027, 1, 25)):
-                dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()
+            dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()
         self.assertIn("Leaderboard", dash)
         self.assertIn("SIP sold", dash)
 
     def test_dashboard_card_waits_for_the_switch(self):
         self.client.force_login(self.rep.user)
-        with _today(date(2027, 1, 25)), _dash_day(date(2027, 1, 25)):
+        with _today(date(2027, 1, 25)):
             dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()
         self.assertNotIn("mc-card", dash)
         self.assertNotIn("JFM 2027", dash)

@@ -37,8 +37,10 @@
     <div class="ki-card" style="background:var(--ki-body);">
       <strong>{{ cp.product_ref.name }}</strong>
       <span class="text-muted" style="font-size:.82rem;"> · {{ cp.get_benefit_type_display }}</span>
-      {% if cp.benefit_type == "unit" %}
-      <div class="mt-1">{{ cp.points_per_unit|floatformat:"-3" }} pts per ₹{{ cp.unit_amount|inr }}</div>
+      {% if cp.benefit_type == "regular" %}
+      <div class="mt-1">Its regular incentive pays it, unchanged — shown here so its points count in the campaign.</div>
+      {% elif cp.benefit_type == "unit" %}
+      <div class="mt-1">{{ cp.points_per_unit|floatformat:"-3" }} pts per ₹{{ cp.unit_amount|inr }}{% if cp.later_points_per_unit %} now, + {{ cp.later_points_per_unit|floatformat:"-3" }} after {{ cp.later_months }} months{% endif %}</div>
       {% else %}
       <div class="ki-table-scroll mt-1">
         <table class="ki-table">

@@ -12,7 +12,6 @@ from django.contrib.auth.decorators import login_required
 from django.http import HttpResponse, HttpResponseForbidden
 from django.urls import reverse
 from django.utils import timezone
-from django.utils.timezone import now
 from django.db.models import Sum, Q, Count
 from django.db.models.functions import TruncDay, TruncMonth, TruncYear
 from django.core.exceptions import FieldError
@@ -274,7 +273,7 @@ def admin_dashboard(request):
     emp = getattr(request.user, "employee", None)
     if not permissions.is_admin_or_manager(request.user):
         return redirect("clients:employee_dashboard")
-    today = timezone.now().date()
+    today = timezone.localdate()
     month = today.month
     year = today.year
 
@@ -294,8 +293,7 @@ def admin_dashboard(request):
             for product in products
         ]
 
-    now_ts = timezone.now()
-    today_date = now_ts.date()
+    today_date = timezone.localdate()
     # The agenda widget (one common calendar) loads its items client-side
     # from dashboard_agenda_json; only the employee filter needs context.
     all_employees = Employee.objects.filter(active=True).select_related("user").order_by("user__username")
@@ -762,7 +760,7 @@ def employee_management(request):
 @login_required
 def employee_dashboard(request):
     emp = request.user.employee
-    today = now().date()
+    today = timezone.localdate()  # not timezone.localdate(): that is the UTC date, a day behind until 05:30 IST
     role = getattr(emp, "role", "")
     is_manager = role == "manager"
     is_admin = permissions.is_admin(request.user)
@@ -772,7 +770,7 @@ def employee_dashboard(request):
     month_end = date(today.year, today.month, monthrange(today.year, today.month)[1])
 
     now_ts = timezone.now()
-    today_date = now_ts.date()
+    today_date = timezone.localdate()
     # Agenda widget items come from dashboard_agenda_json (one common calendar).
     # The pipeline panel is separate on purpose: it lists the leads with
     # *nothing* dated, which is exactly what a calendar cannot show.
@@ -1553,7 +1551,7 @@ def target_management(request):
         return redirect("clients:target_management")
 
     # ── Build the grid (rows = employees, columns = products) ──────────────
-    today = timezone.now().date()
+    today = timezone.localdate()
     year, month = today.year, today.month
 
     emp_map = employee_target_map(employees)
@@ -1694,14 +1692,14 @@ def employee_performance(request):
         if start_str:
             start = datetime.fromisoformat(start_str).date()
         else:
-            start = date.today() - timedelta(days=30)
+            start = timezone.localdate() - timedelta(days=30)
         if end_str:
             end = datetime.fromisoformat(end_str).date()
         else:
-            end = date.today()
+            end = timezone.localdate()
     except Exception:
-        start = date.today() - timedelta(days=30)
-        end = date.today()
+        start = timezone.localdate() - timedelta(days=30)
+        end = timezone.localdate()
 
     sales_qs = Sale.objects.filter(employee=employee, date__range=(start, end))
     total_sales = sales_qs.count()
@@ -1833,14 +1831,14 @@ def net_business(request):
 
     try:
         year_picker_raw = request.GET.get('year_picker')
-        selected_year = int(year_picker_raw) if year_picker_raw else date.today().year
+        selected_year = int(year_picker_raw) if year_picker_raw else timezone.localdate().year
     except Exception:
-        selected_year = date.today().year
+        selected_year = timezone.localdate().year
 
     gran = request.GET.get('granularity', 'month')
     series_mode = request.GET.get('series_mode', 'net')
 
-    current_year = date.today().year
+    current_year = timezone.localdate().year
     entry_years = list(NetBusinessEntry.objects.values_list('date__year', flat=True).distinct())
     year_options = sorted(set(list(range(current_year + 1, current_year - 5, -1)) + entry_years), reverse=True)
 
@@ -2053,14 +2051,14 @@ def net_sip(request):
 
     try:
         year_picker_raw = request.GET.get('year_picker')
-        selected_year = int(year_picker_raw) if year_picker_raw else date.today().year
+        selected_year = int(year_picker_raw) if year_picker_raw else timezone.localdate().year
     except Exception:
-        selected_year = date.today().year
+        selected_year = timezone.localdate().year
 
     gran = request.GET.get('granularity', 'month')
     series_mode = request.GET.get('series_mode', 'net')
 
-    current_year = date.today().year
+    current_year = timezone.localdate().year
     entry_years = list(NetSipEntry.objects.values_list('date__year', flat=True).distinct())
     year_options = sorted(set(list(range(current_year + 1, current_year - 5, -1)) + entry_years), reverse=True)
 

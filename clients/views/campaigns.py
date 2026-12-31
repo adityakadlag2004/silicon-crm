@@ -312,7 +312,7 @@ def add_campaign_product(request, campaign_id):
         if benefit_type not in dict(CampaignProduct.BENEFIT_CHOICES):
             return JsonResponse({"error": "Invalid benefit type."}, status=400)
 
-        uses_unit = benefit_type != CampaignProduct.BENEFIT_TARGET
+        uses_unit = benefit_type in (CampaignProduct.BENEFIT_UNIT, CampaignProduct.BENEFIT_RATE)
         unit_amount = _dec(data.get("unit_amount")) if uses_unit else None
         points_per_unit = _dec(data.get("points_per_unit")) if uses_unit else None
         if uses_unit and (not unit_amount or unit_amount <= 0):
@@ -368,7 +368,8 @@ def update_campaign_product(request, product_id):
         if "later_months" in data:
             months = _dec(data["later_months"])
             cp.later_months = int(months) if months and months > 0 else None
-        if cp.benefit_type != CampaignProduct.BENEFIT_TARGET and (not cp.unit_amount or cp.unit_amount <= 0):
+        if cp.benefit_type in (CampaignProduct.BENEFIT_UNIT, CampaignProduct.BENEFIT_RATE) and (
+                not cp.unit_amount or cp.unit_amount <= 0):
             return JsonResponse({"error": "Unit amount must be positive."}, status=400)
         cp.save()
         _audit(request, cp.campaign, f"{cp.product_ref.name} updated", before, _snap(cp, LINE_FIELDS))
@@ -513,7 +514,7 @@ def campaign_preview(request, campaign_id):
               for k in ("now", "from_start", "from_today")}
 
     tries = []
-    for cp in lines:
+    for cp in (cp for cp in lines if cp.pays):  # a regular line has no campaign price to try
         amount = _dec(request.GET.get(f"try_{cp.pk}"))
         amount = amount if amount and amount > 0 else None
         tries.append({"cp": cp, "amount": amount,

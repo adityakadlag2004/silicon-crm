@@ -738,6 +738,19 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   shows what the line pays; one without shows the points its sales actually
   carry under the regular rule. The Life FY prize (paid after the year closes)
   and multiyear accrual years are not sale points and are not in the figure.
+- **A "Regular incentive (unchanged)" line** (`CampaignProduct.BENEFIT_REGULAR`,
+  migration 0150, choices only) puts a product *in* the campaign — builder,
+  Preview, dashboard challenge card, the Campaigns Live scoreboard, the board —
+  while its regular rule keeps pricing every sale exactly as before (JFM: Health
+  and Life, owner's call 2027-01-01, "the products are not visible").
+  `CampaignProduct.pays` is False for it, and everything that prices reads that:
+  `_active_campaign_product` never lets it claim a sale (so `Sale.campaign`
+  stays None), `window_sales` never re-prices its sales, the board, the
+  calculators and `outlook` treat it as no line at all. The Live scoreboard
+  reads its sales by product + window instead of `Sale.campaign`. The app's
+  campaign cards skip it until the app knows the type (it would read "reach a
+  slab for a bonus"). `seed_jfm_campaign --campaign <id>` adds the two lines to
+  the renamed production campaign.
 - **Every product shows the slab it has reached** (owner's call 2026-12-31,
   display only — nothing about pay moves). SIP reads the campaign's own ranks;
   a product left on its regular rule reads **that rule's own slabs, exactly as
@@ -1427,6 +1440,17 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   `manage.py test clients.test.test_theme_coverage` enforces all of this.
 - Django's `{# #}` comments **cannot span lines** — a multi-line one renders
   as visible page text. Use `{% comment %}` for anything longer than one line.
+
+## Dates are Asia/Kolkata (`timezone.localdate()`, never `now().date()`)
+
+- `timezone.now().date()` is the **UTC** date and `date.today()` is the
+  *server's* clock, which is UTC on the droplet — both a day behind from
+  midnight to 05:30 IST. 27 call sites used them until 2027-01-01 (dashboards,
+  Business Overview, reports, renewals, the app's report summary), so every
+  night those screens showed yesterday — on JFM's first day its campaign read as
+  not started — and the test suite failed in that window. Use
+  `timezone.localdate()` for "today", everywhere. (`close_month` runs at 00:05
+  UTC = 05:35 IST, when the two agree, so it was unaffected.)
 
 ## Performance (pages must stay flat as the book grows)
 

@@ -1,5 +1,4 @@
 import csv
-from datetime import date
 from decimal import Decimal
 
 from django.contrib import admin, messages
@@ -347,8 +346,8 @@ class CampaignProductAdmin(admin.ModelAdmin):
 
 
 def incentive_report_view(request):
-    year = int(request.GET.get("year", date.today().year))
-    month = int(request.GET.get("month", date.today().month))
+    year = int(request.GET.get("year", timezone.localdate().year))
+    month = int(request.GET.get("month", timezone.localdate().month))
 
     # Always computed live from Sale — the MonthlyIncentive snapshot table
     # was removed 2026-07 (it was never scheduled and could go stale when

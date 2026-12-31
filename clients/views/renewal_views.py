@@ -3,6 +3,7 @@ import json
 from datetime import date, timedelta
 
 from django.contrib import messages
+from django.utils import timezone
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, Sum
@@ -164,8 +165,8 @@ def add_renewal(request, client_id=None):
 			return redirect("clients:all_renewals")
 	else:
 		initial = {
-			"renewal_date": date.today(),
-			"premium_collected_on": date.today(),
+			"renewal_date": timezone.localdate(),
+			"premium_collected_on": timezone.localdate(),
 		}
 		if client is not None:
 			initial["client"] = client.id
@@ -261,7 +262,7 @@ def all_renewals(request):
 	# desk reports every day, and nobody should have to type two dates for it.
 	# A search no longer clears it: only typing an explicit date does, and that
 	# is what "Custom" means.
-	today = date.today()
+	today = timezone.localdate()
 	period = (request.GET.get("period") or "").strip()
 	if due:
 		period, payment_start, payment_end = "", "", ""

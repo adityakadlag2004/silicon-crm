@@ -173,6 +173,9 @@ def outlook(emp, today, challenges, *, earned, sales_points, pending, salary,
     rules = list(IncentiveRule.objects.filter(active=True)
                  .select_related("product_ref").prefetch_related("slabs").order_by("product"))
     volumes = rule_volumes(rules, emp, today)
+    # A "regular incentive" line leaves its product on the rule, so only the
+    # lines that price their sales are campaign moves.
+    challenges = [ch for ch in challenges if ch["cp"].pays]
     # A live campaign replaces the rule for its product, so that rule's next
     # band is not on offer while the campaign runs.
     covered = {ch["cp"].product_ref_id for ch in challenges}

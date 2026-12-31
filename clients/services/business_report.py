@@ -6,10 +6,10 @@ never disagree with the table above it; the certificates page and the
 `celebration_announce` cron read `awards()` off the celebration in turn.
 """
 from calendar import month_name
-from datetime import date
 from decimal import Decimal
 
 from django.db.models import Count, Sum
+from django.utils import timezone
 
 from ..models import Client, Employee, EmployeeTarget, MonthlyTargetHistory, Product, Sale
 from ..templatetags.custom_filters import indian_number
@@ -173,7 +173,7 @@ def month_targets(year, month):
         (h.employee_id, h.product): h.target_value
         for h in MonthlyTargetHistory.objects.filter(year=year, month=month, target_value__gt=0)
     }
-    today = date.today()
+    today = timezone.localdate()
     if hist or (year, month) != (today.year, today.month):
         return hist
     return {(t.employee_id, t.product): t.target_value

@@ -189,11 +189,17 @@ class CampaignProduct(models.Model):
     BENEFIT_UNIT = "unit"
     BENEFIT_TARGET = "target"
     BENEFIT_RATE = "rate"
+    BENEFIT_REGULAR = "regular"
     BENEFIT_CHOICES = [
         (BENEFIT_UNIT, "Custom points per unit"),
         (BENEFIT_TARGET, "One-time target payout"),
         (BENEFIT_RATE, "Slab rate (points per unit by total)"),
+        (BENEFIT_REGULAR, "Regular incentive (unchanged)"),
     ]
+    # BENEFIT_REGULAR: the product is IN the campaign — on its builder, cards,
+    # scoreboard and board — but its regular IncentiveRule keeps pricing every
+    # sale exactly as before (JFM: Health and Life). It never claims a sale
+    # (Sale._active_campaign_product skips it), so it has no unit or slabs.
     # BENEFIT_RATE: the employee's TOTAL amount in the window picks the points
     # per unit_amount (each CampaignSlab: threshold = total ₹, payout = points
     # per unit). The rate reached applies to the whole total, not just the
@@ -225,6 +231,11 @@ class CampaignProduct(models.Model):
 
     def __str__(self):
         return f"{self.campaign.name} – {self.product_ref.name} ({self.get_benefit_type_display()})"
+
+    @property
+    def pays(self):
+        """Does this line price its sales? A regular line only shows them."""
+        return self.benefit_type != self.BENEFIT_REGULAR
 
     def sales_q(self):
         """The sales this line covers: its product and every sub-product under

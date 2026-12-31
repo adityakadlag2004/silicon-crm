@@ -162,7 +162,7 @@ def add_sale(request):
         initial = {}
         if hasattr(request.user, "employee"):
             initial["employee"] = request.user.employee.id
-            initial["date"] = date.today()
+            initial["date"] = timezone.localdate()
         form = AdminSaleForm(initial=initial)
 
     employees_qs = Employee.objects.filter(active=True).select_related("user")
@@ -655,7 +655,7 @@ def incentive_calculator(request):
     # A live campaign replaces its product's rule, so a sale of it is quoted
     # off the campaign's line — the regular rate would promise the wrong money.
     from ..services import campaigns as campaign_svc
-    live = {ch["cp"].product_ref_id: ch for ch in campaign_svc.live_challenges(target, today)}
+    live = {ch["cp"].product_ref_id: ch for ch in campaign_svc.live_challenges(target, today) if ch["cp"].pays}
     for rule in rules:
         is_health = bool(rule.product_ref and rule.product_ref.is_health)
         ch = live.get(rule.product_ref_id)
@@ -938,7 +938,10 @@ def incentive_structure(request):
         camp = next((c for c in try_campaigns if str(c.id) == request.GET.get("campaign")), None)
         cp = next((cp for cp in camp.products.all() if rule and cp.product_ref_id == rule.product_ref_id),
                   None) if camp else None
-        if cp is not None:
+        if cp is not None and not cp.pays:
+            result = dict(result, basis=f"{camp.name} keeps {cp.product_ref.name} on its regular incentive, "
+                                        f"unchanged. " + result["basis"])
+        elif cp is not None:
             # Priced as the campaign would: the total so far plus this sale,
             # less what the total so far is already worth.
             pays = campaign_svc.campaign_value(cp, prior + credit) - campaign_svc.campaign_value(cp, prior)

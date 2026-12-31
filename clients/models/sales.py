@@ -293,11 +293,13 @@ class Sale(models.Model):
         from .incentives import CampaignProduct
 
         sale_date = self.date or timezone.localdate()
+        # A "regular incentive" line shows the product in the campaign but
+        # leaves its sales to the regular rule, so it never claims one.
         qs = CampaignProduct.objects.select_related("campaign").filter(
             campaign__is_active=True,
             campaign__start_date__lte=sale_date,
             campaign__end_date__gte=sale_date,
-        )
+        ).exclude(benefit_type=CampaignProduct.BENEFIT_REGULAR)
         if self.product_ref_id:
             # Campaigns are run on main products, so one on "Life Insurance"
             # must cover a Term Plan sale. A campaign named on the exact

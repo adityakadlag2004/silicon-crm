@@ -5,8 +5,9 @@ see nothing, and 1 Jan arriving changes neither. An admin switches it on from
 the campaign's Preview page, which shows the money that moves first.
 
 Safe to re-run: it only fills in what is missing — the campaign, its targets
-(if it has none) and COB's later part (if blank) — so an admin's edits on the
-builder and the Preview page are never overwritten.
+(if it has none), COB's later part (if blank) and the Health / Life lines — so
+an admin's edits on the builder and the Preview page are never overwritten.
+``--campaign <id>`` fills in an existing campaign that has been renamed.
 """
 from datetime import date
 from decimal import Decimal
@@ -37,6 +38,9 @@ SIP_RANKS = [
 ]
 COB_POINTS_PER_LAKH = 90  # Part 1, 0.09%
 COB_LATER_PER_LAKH, COB_LATER_MONTHS = 180, 12  # Part 2, 0.18% a year on — listed, not credited
+# In the campaign, paid by their regular incentive exactly as before (owner's
+# call 2026-12-31): shown on its builder, cards and board, never re-priced.
+REGULAR_LINES = ("HEALTH_INS", "LIFE_INS")
 
 # (metric, label, target, per, period, by_date, start figure). A blank target
 # = not decided yet: the achieved figure still shows. Health and life carry no
@@ -62,8 +66,17 @@ TARGETS = [
 class Command(BaseCommand):
     help = "Create the JFM 2027 campaign switched off (a draft); re-running only fills in what is missing."
 
+    def add_arguments(self, parser):
+        parser.add_argument("--campaign", type=int,
+                            help="Fill in this existing campaign (by id) instead of finding it by name.")
+
     def handle(self, *args, **opts):
-        camp = Campaign.objects.filter(name=NAME).first() or self._create()
+        if opts.get("campaign"):
+            camp = Campaign.objects.filter(pk=opts["campaign"]).first()
+            if camp is None:
+                raise CommandError(f"No campaign with id {opts['campaign']}.")
+        else:
+            camp = Campaign.objects.filter(name=NAME).first() or self._create()
         done = []
         with transaction.atomic():
             if not camp.targets.exists():
@@ -78,7 +91,16 @@ class Command(BaseCommand):
                 cob.later_points_per_unit, cob.later_months = Decimal(COB_LATER_PER_LAKH), COB_LATER_MONTHS
                 cob.save(update_fields=["later_points_per_unit", "later_months"])
                 done.append("COB part 2")
-        self.stdout.write(f"'{NAME}' (id {camp.id}): " + (", ".join(done) + " added." if done else "nothing to add."))
+            for code in REGULAR_LINES:
+                product = Product.objects.filter(code=code, parent__isnull=True).first()
+                if (product is None or camp.products.filter(product_ref=product).exists()
+                        or campaign_product_overlaps(product, camp.start_date, camp.end_date,
+                                                     exclude_campaign_id=camp.id)):
+                    continue
+                CampaignProduct.objects.create(campaign=camp, product_ref=product,
+                                               benefit_type=CampaignProduct.BENEFIT_REGULAR)
+                done.append(f"{product.name} (regular incentive)")
+        self.stdout.write(f"'{camp.name}' (id {camp.id}): " + (", ".join(done) + " added." if done else "nothing to add."))
 
     def _create(self):
         sip = Product.objects.filter(code="SIP", parent__isnull=True).first()

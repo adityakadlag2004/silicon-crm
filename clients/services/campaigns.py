@@ -80,7 +80,7 @@ def live_challenges(emp, today):
                 "slabs": [],
                 **_rank(board, cumulative),
             }
-            if cp.benefit_type != CampaignProduct.BENEFIT_UNIT:
+            if cp.benefit_type in (CampaignProduct.BENEFIT_RATE, CampaignProduct.BENEFIT_TARGET):
                 row.update(_slab_progress(cp, cumulative))
                 if row["next_threshold"] is not None:
                     row["worth_next"] = (campaign_value(cp, row["next_threshold"])
@@ -154,7 +154,9 @@ def priced(camp, start):
                 .annotate(total=Sum("amount"), now=Sum("points"), n=Count("id")))
         for r in rows:
             p = out.setdefault(r["employee_id"], {"lines": {}, "now": Decimal("0"), "campaign": Decimal("0")})
-            pts = campaign_value(cp, r["total"])
+            # A regular line leaves its sales on the regular rule: what they
+            # carry now is what they carry with the campaign live.
+            pts = campaign_value(cp, r["total"]) if cp.pays else r["now"]
             p["lines"][cp.pk] = {"total": r["total"], "sales": r["n"], "now": r["now"],
                                  "points": pts, "rank": rank_of(cp, r["total"])}
             p["now"] += r["now"]
@@ -166,10 +168,12 @@ def priced(camp, start):
 
 
 def window_sales(camp, start, end):
-    """Approved and pending sales of the campaign's products dated start–end."""
+    """Approved and pending sales dated start–end of the products the campaign
+    prices — what switching it on or off re-prices."""
     q = Q()
     for cp in camp.products.all():
-        q |= cp.sales_q()
+        if cp.pays:  # a regular line's sales stay on the regular rule either way
+            q |= cp.sales_q()
     if not q:
         return Sale.objects.none()
     return Sale.objects.filter(q, date__range=[start, end]).exclude(status=Sale.STATUS_REJECTED)
@@ -256,6 +260,25 @@ def scoreboard(campaigns, today):
         _add(person, r)
         person["by_line"][key] = person["by_line"].get(key, Decimal("0")) + (r["sold"] or 0)
 
+    # A regular line prices nothing, so no sale names the campaign: read its
+    # product's sales in the window instead — the points they carry are the
+    # regular rule's, which is what the campaign shows for it.
+    for b in boards.values():
+        camp = b["campaign"]
+        for cp in (cp for cp in camp.products.all() if not cp.pays):
+            rows = (Sale.objects.filter(cp.sales_q(), campaign__isnull=True,
+                                        date__range=[camp.start_date, camp.end_date])
+                    .order_by().values("employee_id")
+                    .annotate(sales=Count("id", filter=approved), sold=Sum("amount", filter=approved),
+                              earned=Sum("points", filter=approved),
+                              pending_sales=Count("id", filter=pending), pending=Sum("points", filter=pending)))
+            for r in rows:
+                _add(b, r)
+                _add(b["lines"][cp.pk], r)
+                person = b["staff"].setdefault(r["employee_id"], {"by_line": {}, **_tally()})
+                _add(person, r)
+                person["by_line"][cp.pk] = person["by_line"].get(cp.pk, Decimal("0")) + (r["sold"] or 0)
+
     people = Employee.objects.select_related("user").in_bulk(
         {e for b in boards.values() for e in b["staff"]})
     out = []
@@ -266,7 +289,8 @@ def scoreboard(campaigns, today):
             p["standings"] = [
                 _standing(line["cp"], p["by_line"].get(key, Decimal("0")))
                 for key, line in b["lines"].items()
-                if line["cp"] and line["cp"].benefit_type != CampaignProduct.BENEFIT_UNIT
+                if line["cp"] and line["cp"].benefit_type in (CampaignProduct.BENEFIT_RATE,
+                                                              CampaignProduct.BENEFIT_TARGET)
             ]
             staff.append(p)
         staff.sort(key=lambda p: (p["earned"], p["sold"]), reverse=True)

@@ -17,6 +17,7 @@ from datetime import date
 from decimal import Decimal
 
 from django.db.models import Count, DecimalField, Q, Sum, Value
+from django.utils import timezone
 from django.db.models.functions import Coalesce, TruncMonth
 
 from ..models import (
@@ -50,7 +51,7 @@ def snapshot(emp, today=None):
     Roughly a dozen queries — small and fixed, not per-row — so it is safe to
     call on a page load.
     """
-    today = today or date.today()
+    today = today or timezone.localdate()
     month_start, month_end = month_bounds(today)
     fy_start, fy_end = fy_bounds(today)
 
@@ -204,7 +205,7 @@ def list_stats(employees):
     ids = [e.id for e in employees]
     if not ids:
         return {}
-    today = date.today()
+    today = timezone.localdate()
     month_start, month_end = month_bounds(today)
 
     sales = {

@@ -184,6 +184,10 @@ def app_dashboard(request):
         from ..services.campaigns import live_challenges
         camps = {}
         for ch in live_challenges(emp, today):
+            # The app has no card for a "regular incentive" line yet (it would
+            # read as "reach a slab for a bonus"); the web shows them.
+            if not ch["cp"].pays:
+                continue
             camp = camps.setdefault(ch["campaign_id"], {
                 "name": ch["campaign"],
                 "ends": ch["end_date"].strftime("%d %b"),

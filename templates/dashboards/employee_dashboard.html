@@ -75,6 +75,17 @@
           <span><i class="bi bi-trophy-fill"></i> {{ c.earned_points|floatformat:0 }} pts earned{% if c.per_day %} · ≈ ₹{{ c.per_day|inr }}/working day to the next slab{% endif %}</span>
           {% if c.pending_points %}<span class="challenge-pending">+{{ c.pending_points|floatformat:0 }} pending</span>{% endif %}
         </div>
+      {% elif c.benefit_type == 'regular' %}
+        <!-- In the campaign, paid by its regular incentive, unchanged -->
+        <div class="challenge-boost-badge">Regular incentive — unchanged</div>
+        <div class="challenge-earned">
+          <span class="challenge-earned-num" data-countup="{{ c.earned_points|floatformat:2 }}">0</span>
+          <span class="challenge-earned-lbl">pts earned</span>
+        </div>
+        <div class="challenge-meta">
+          <span><i class="bi bi-cash-stack"></i> ₹{{ c.cumulative|floatformat:0 }} sold this campaign</span>
+          {% if c.pending_points %}<span class="challenge-pending">+{{ c.pending_points|floatformat:0 }} pending</span>{% endif %}
+        </div>
       {% else %}
         <!-- Target-slab challenge -->
         {% if c.top_reached %}

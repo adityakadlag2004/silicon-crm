@@ -127,7 +127,11 @@ def _fort(t, rows, today):
 def board(camp, today):
     """Everything the board page and the dashboard card show, in one pass."""
     targets = list(camp.targets.all())
-    lines = {cp.product_ref.code: cp for cp in camp.products.select_related("product_ref").prefetch_related("slabs")}
+    # Lines that price their sales. A "regular incentive" line is left out on
+    # purpose: its product reads exactly as a product with no line — regular
+    # points, the regular rule's own slabs, "Regular incentive — unchanged".
+    lines = {cp.product_ref.code: cp for cp in camp.products.select_related("product_ref").prefetch_related("slabs")
+             if cp.pays}
     people = participants()
     month = _month_of(camp, today)
     n_months, n_people = months_in(camp), len(people)
