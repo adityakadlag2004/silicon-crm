@@ -726,9 +726,18 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   is the number (value, per employee/team, each month/whole campaign); the
   `metric` key is the counting rule, in `services/campaign_board` and nowhere
   else; the money, if any, is a `CampaignProduct` line on the same product. A
-  metric with no line reads **"Incentive: to be announced"** — adding a Health
-  or Life line later on the builder is the whole change. New accounts have no
-  line type yet, so an accounts incentive *is* a code change.
+  metric with no line keeps its **regular incentive, unchanged** — that is
+  Health and Life in JFM (owner's call 2026-12-31) — and its card says so when
+  the product has an active rule; with no rule either it reads "Incentive: to
+  be announced" (new accounts). Adding a line later on the builder is the whole
+  change for a product; an accounts incentive *is* a code change.
+- **All points earned in the window show on the campaign** (owner's call
+  2026-12-31): the board opens on an **All points** tab — per person SIP, COB,
+  Health, Life and the total, plus a points leader and a team KPI — and the
+  dashboard card leads with the person's campaign points. A product with a line
+  shows what the line pays; one without shows the points its sales actually
+  carry under the regular rule. The Life FY prize (paid after the year closes)
+  and multiyear accrual years are not sale points and are not in the figure.
 - **A row with `by_date` is a checkpoint (a fort)**: recognition only, won when
   the total from the window's start to that date meets the value; SIP and
   accounts forts are separate rows, so each is won separately.

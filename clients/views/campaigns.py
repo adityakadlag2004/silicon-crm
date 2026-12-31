@@ -633,17 +633,22 @@ def campaign_board(request):
 
     b = board_svc.board(camp, today)
     tab = request.GET.get("tab")
-    if tab not in ("sip", "cob", "accounts"):
-        tab = "sip"
-    b["standings"].sort(key=lambda r: (r[tab], r["employee"].pk), reverse=True)
+    if tab not in ("points", "sip", "cob", "accounts"):
+        tab = "points"
+    key = "points_total" if tab == "points" else tab
+    b["standings"].sort(key=lambda r: (r[key], r["employee"].pk), reverse=True)
     crumbs[-1]["label"] = camp.name
     return render(request, "campaigns/board.html", {
         "b": b, "camp": camp, "tab": tab, "manage": manage, "today": today,
-        "crumbs": crumbs, "kpis": [_card_kpi(c) for c in b["cards"]] + [
+        "crumbs": crumbs, "kpis": [
+            {"label": "Points earned", "value": inr(b["points_total"]), "color": "#15803D",
+             "sub": "SIP + COB at campaign rates · Health + Life at their regular rates"},
+        ] + [_card_kpi(c) for c in b["cards"]] + [
             {"label": "Days left", "value": b["days_left"], "color": "#475569",
              "sub": f"ends {camp.end_date:%d %b %Y}"}],
         "tabs": [{"key": k, "label": label, "active": k == tab}
-                 for k, label in (("sip", "SIP"), ("cob", "COB"), ("accounts", "New accounts"))],
+                 for k, label in (("points", "All points"), ("sip", "SIP"), ("cob", "COB"),
+                                  ("accounts", "New accounts"))],
     })
 
 

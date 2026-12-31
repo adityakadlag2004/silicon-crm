@@ -47,6 +47,12 @@ class BoardTests(TestCase):
         cls.cob_rule, _ = IncentiveRule.objects.update_or_create(
             product="COB", defaults={"product_ref": cls.p["COB"], "unit_amount": D("100000"),
                                      "points_per_unit": D("250"), "active": True})
+        # Health and Life keep their regular incentive through the campaign:
+        # flat 2% / 1.75% here, so the points are easy to read.
+        for code, name, pts in (("HEALTH_INS", "Health Insurance", "20"), ("LIFE_INS", "Life Insurance", "17.5")):
+            IncentiveRule.objects.update_or_create(
+                product=name, defaults={"product_ref": cls.p[code], "unit_amount": D("1000"),
+                                        "points_per_unit": D(pts), "active": True})
         cls.old = cls._client("Old Client", date(2026, 11, 1), pan="ABCDE1234F")
         _quiet("seed_jfm_campaign")
         cls.camp = Campaign.objects.get(name="JFM 2027")
@@ -137,12 +143,39 @@ class BoardTests(TestCase):
         cards = {c["metric"]: c for c in campaign_board.board(self.camp, date(2027, 1, 20))["cards"]}
         h = cards["health"]
         self.assertEqual((h["month_achieved"], h["month_goal"], h["goal"]), (D("590000"), D("600000"), D("1800000")))
-        self.assertEqual(h["incentive"], "Incentive: to be announced")
+        self.assertEqual(h["incentive"], "Regular incentive — unchanged")
+        self.assertEqual(cards["life"]["incentive"], "Regular incentive — unchanged")
         self.assertEqual((cards["life"]["achieved"], cards["life"]["goal"]), (D("100000"), D("2400000")))
         self.assertEqual(cards["sip"]["goal"], D("2000000"))                 # ₹10L × 2 people
         self.assertEqual((cards["cob"]["achieved"], cards["cob"]["goal"]), (D("1600000"), None))
         self.assertAlmostEqual(float(cards["live_sip"]["pct"]), 33.33, places=1)  # ₹10L of the ₹30L climb
         self.assertEqual(cards["aum"]["achieved"], None)
+
+    # ── Every point earned in the window shows ─────────────────────────────
+    def test_health_and_life_keep_their_regular_points_and_show_on_the_campaign(self):
+        self._live()
+        self._sale("SIP", "250000", date(2027, 1, 10))                       # campaign: 6% → 15,000
+        self._sale("COB", "1600000", date(2027, 1, 11))                      # campaign: 0.09% → 1,440
+        health = self._sale("HEALTH_INS", "100000", date(2027, 1, 12), policy_type="fresh")
+        life = self._sale("LIFE_INS", "100000", date(2027, 1, 13))
+        self._sale("HEALTH_INS", "100000", date(2027, 1, 14), policy_type="port")  # Port earns nothing
+        self.assertEqual((health.campaign_id, health.points), (None, D("2000")))   # regular rule, unchanged
+        self.assertEqual((life.campaign_id, life.points), (None, D("1750")))
+        b = campaign_board.board(self.camp, date(2027, 1, 20))
+        row = self._row(b, self.rep)
+        self.assertEqual({p["key"]: p["value"] for p in row["points"]},
+                         {"sip": D("15000"), "cob": D("1440"), "health": D("2000"), "life": D("1750")})
+        self.assertEqual((row["points_total"], b["leaders"]["points_total"]["employee"]), (D("20190"), self.rep))
+        self.client.force_login(self.rep2.user)
+        with _today(date(2027, 1, 20)):
+            r = self.client.get(reverse("clients:campaign_board"))
+        self.assertEqual(r.context["tab"], "points")                         # opens on all points
+        self.assertContains(r, "20,190")
+        self.client.force_login(self.rep.user)
+        with _today(date(2027, 1, 20)), _dash_day(date(2027, 1, 20)):
+            dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()
+        self.assertIn("points in the campaign", dash)
+        self.assertIn("20,190", dash)
 
     # ── COB part 2 ─────────────────────────────────────────────────────────
     def test_cob_part_2_is_listed_a_year_on(self):
@@ -178,7 +211,7 @@ class BoardTests(TestCase):
             r = self.client.get(reverse("clients:campaign_board"))
             self.assertContains(r, "Sneha")
             self.assertContains(r, "2,50,000")
-            self.assertContains(r, "शिलेदार")
+            self.assertContains(self.client.get(reverse("clients:campaign_board") + "?tab=sip"), "शिलेदार")
             self.assertContains(self.client.get(reverse("clients:campaign_board") + "?tab=accounts"), "Pending")
             with _dash_day(date(2027, 1, 25)):
                 dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()

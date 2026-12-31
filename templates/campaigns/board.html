@@ -36,6 +36,7 @@
     {% if manage %}<a href="{% url 'clients:campaign_preview' camp.id %}" class="ki-btn ki-btn-secondary ki-btn-sm"><i class="bi bi-sliders"></i> Setup &amp; preview</a>{% endif %}
   </div>
   <div class="cb-leaders mt-3">
+    {% with l=b.leaders.points_total %}{% if l and l.points_total %}<div><span class="k">Points leader</span> 🚩 {{ l.employee }} · {{ l.points_total|inr }} pts</div>{% endif %}{% endwith %}
     {% with l=b.leaders.sip %}{% if l and l.sip %}<div><span class="k">SIP leader</span> 🚩 {{ l.employee }} · ₹{{ l.sip|inr }}</div>{% endif %}{% endwith %}
     {% with l=b.leaders.cob %}{% if l and l.cob %}<div><span class="k">COB leader</span> 🚩 {{ l.employee }} · ₹{{ l.cob|inr }}</div>{% endif %}{% endwith %}
     {% with l=b.leaders.accounts %}{% if l and l.accounts %}<div><span class="k">New accounts leader</span> 🚩 {{ l.employee }} · {{ l.accounts|floatformat:0 }}</div>{% endif %}{% endwith %}
@@ -48,7 +49,28 @@
   {% endfor %}
 </nav>
 
-{% if tab == "sip" %}
+{% if tab == "points" %}
+<p class="text-muted" style="font-size:.85rem;">
+  Everything earned on sales dated in the campaign. SIP and COB at the campaign's rates; Health and Life
+  keep their regular incentive, unchanged, and show the points those sales carry.
+</p>
+<div class="ki-table-scroll">
+  <table class="ki-table">
+    <thead><tr><th>#</th><th>Employee</th>{% for l in b.point_labels %}<th class="text-end">{{ l }}</th>{% endfor %}<th class="text-end">Total points</th></tr></thead>
+    <tbody>
+    {% for r in b.standings %}
+      <tr>
+        <td>{{ forloop.counter }}</td>
+        <td><strong>{{ r.employee }}</strong></td>
+        {% for p in r.points %}<td class="text-end">{{ p.value|inr }}</td>{% endfor %}
+        <td class="text-end"><strong>{{ r.points_total|inr }}</strong></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% elif tab == "sip" %}
 <div class="ki-table-scroll">
   <table class="ki-table">
     <thead><tr><th>#</th><th>Employee</th><th class="text-end">SIP total</th><th>Rank</th><th>Next rank</th><th class="text-end">Points</th><th>Forts (SIP)</th></tr></thead>

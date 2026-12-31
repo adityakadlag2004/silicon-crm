@@ -15,6 +15,13 @@ The rules of counting live here and nowhere else:
   is credited to whoever made it. A client whose PAN is already on an older
   client is a duplicate, not a new account. Created with no sale yet = pending.
 - AUM and the Live SIP book have no feed: their figure is typed in on the row.
+
+**Points: everything earned in the window shows, not only the campaign's
+lines** (owner's call 2026-12-31). A product with a campaign line shows what
+the line pays; a product without one — Health and Life in JFM — keeps its
+regular incentive unchanged, and the board shows the points those sales
+actually carry. The Life FY prize is paid after the year closes and is not a
+sale's points, so it is not in the figure.
 """
 from collections import defaultdict
 from datetime import date
@@ -22,7 +29,7 @@ from decimal import Decimal
 
 from django.db.models import Exists, OuterRef, Q, Subquery, Sum
 
-from ..models import CampaignTarget, Client, Employee, Sale
+from ..models import CampaignTarget, Client, Employee, IncentiveRule, Sale
 from ..models.sales import _ANNUAL_SLICE
 from ..templatetags.custom_filters import inr
 from . import campaigns as campaign_svc
@@ -30,6 +37,7 @@ from .tasks import _add_months
 
 ZERO = Decimal("0")
 SALES_METRICS = ("sip", "cob", "health", "life")
+POINT_LABELS = {"sip": "SIP", "cob": "COB", "health": "Health", "life": "Life"}
 # What a metric with no CampaignProduct line says about money.
 DISPLAY_ONLY = {"aum": "Display only", "live_sip": "Display only — SIP pays through its own line"}
 
@@ -58,16 +66,18 @@ def _product_q(code):
 
 
 def _sales_daily(camp, metric):
-    """{employee_id: [(date, volume), ...]} for a sales metric over the window."""
+    """({employee_id: [(date, volume), ...]}, {employee_id: points carried})
+    for a sales metric over the window."""
     qs = Sale.objects.filter(_product_q(CampaignTarget.PRODUCT_CODES[metric]), status=Sale.STATUS_APPROVED,
                              date__range=[camp.start_date, camp.end_date])
     volume = Sum("amount")
     if metric == "health":
         qs, volume = qs.exclude(policy_type=Sale.POLICY_TYPE_PORT), Sum(_ANNUAL_SLICE)
-    out = defaultdict(list)
-    for r in qs.order_by().values("employee_id", "date").annotate(v=volume):
+    out, points = defaultdict(list), defaultdict(lambda: ZERO)
+    for r in qs.order_by().values("employee_id", "date").annotate(v=volume, p=Sum("points")):
         out[r["employee_id"]].append((r["date"], r["v"] or ZERO))
-    return out
+        points[r["employee_id"]] += r["p"] or ZERO
+    return out, points
 
 
 def new_accounts(camp):
@@ -114,8 +124,11 @@ def board(camp, today):
     month = _month_of(camp, today)
     n_months, n_people = months_in(camp), len(people)
 
-    daily = {m: _sales_daily(camp, m) for m in SALES_METRICS
-             if any(t.metric == m for t in targets) or CampaignTarget.PRODUCT_CODES[m] in lines}
+    daily, carried = {}, {}
+    for m in SALES_METRICS:
+        daily[m], carried[m] = _sales_daily(camp, m)
+    # Products the regular incentive still pays while the campaign runs.
+    ruled = set(IncentiveRule.objects.filter(active=True).values_list("product_ref__code", flat=True))
     active, pending = new_accounts(camp)
     acc = defaultdict(list)
     for a in active:
@@ -128,7 +141,7 @@ def board(camp, today):
             return DISPLAY_ONLY[metric]
         cp = lines.get(code)
         if cp is None:
-            return "Incentive: to be announced"
+            return "Regular incentive — unchanged" if code in ruled else "Incentive: to be announced"
         if cp.benefit_type == cp.BENEFIT_RATE:
             return "Rank rate on the whole campaign total"
         text = f"{cp.points_per_unit:g} pts per ₹{inr(cp.unit_amount)}"
@@ -168,13 +181,22 @@ def board(camp, today):
             return daily.get(metric, {}).get(emp.pk, [])
         sip_total = _upto(mine("sip"), camp.end_date)
         cob_total = _upto(mine("cob"), camp.end_date)
+        # A campaign line shows what it pays; a product without one shows the
+        # points its sales carry under the regular incentive.
+        points = {}
+        for m in SALES_METRICS:
+            cp = lines.get(CampaignTarget.PRODUCT_CODES[m])
+            points[m] = (campaign_svc.campaign_value(cp, _upto(mine(m), camp.end_date)) if cp
+                         else carried[m].get(emp.pk, ZERO))
         row = {
             "employee": emp,
+            "points": [{"key": m, "label": POINT_LABELS[m], "value": points[m]} for m in SALES_METRICS],
+            "points_total": sum(points.values(), ZERO),
             "sip": sip_total,
-            "sip_points": campaign_svc.campaign_value(sip_cp, sip_total) if sip_cp else ZERO,
+            "sip_points": points["sip"],
             "rank": campaign_svc.rank_of(sip_cp, sip_total) if sip_cp else "",
             "cob": cob_total,
-            "cob_points": campaign_svc.campaign_value(cob_cp, cob_total) if cob_cp else ZERO,
+            "cob_points": points["cob"],
             "cob_later": (cob_total / cob_cp.unit_amount * cob_cp.later_points_per_unit
                           if cob_cp and cob_cp.later_points_per_unit else ZERO),
             "accounts": _upto(mine("accounts"), camp.end_date),
@@ -203,7 +225,10 @@ def board(camp, today):
         "campaign": camp, "cards": cards, "standings": standings, "month": month,
         "days_left": max((camp.end_date - today).days, 0), "participants": n_people,
         "pending_accounts": pending, "later": later_parts(camp, lines.values()),
-        "leaders": {k: max(standings, key=lambda r: r[k], default=None) for k in ("sip", "cob", "accounts")},
+        "leaders": {k: max(standings, key=lambda r: r[k], default=None)
+                    for k in ("points_total", "sip", "cob", "accounts")},
+        "points_total": sum((r["points_total"] for r in standings), ZERO),
+        "point_labels": [POINT_LABELS[m] for m in SALES_METRICS],
     }
 
 
