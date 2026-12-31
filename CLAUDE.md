@@ -798,6 +798,28 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   plain campaign cards.
 - `clients.test.test_campaign_board` pins it.
 
+## Campaign nudges (the daily `campaign_nudges` job)
+
+- One CRONJOBS line, **03:50 UTC = 09:20 IST**, runs `services/campaign_nudges.run`
+  for every **switched-on** campaign running today — a draft sends nothing,
+  notifications included. Every figure comes from `campaign_board.board`.
+- **Fort nudges**: a MEDIUM task (due 10:00, so `tasks_ring_due` rings it once)
+  7 days and again 2 days before each checkpoint, for anyone **at least half-way**
+  (`REACH`) and not yet there — far from a fort a nudge is noise. A window, not
+  an exact day, so a missed morning still sends it; `fort:<target>:<emp>:<stage>`
+  dedups each stage.
+- **Pending accounts**: a client added in the campaign with no approved sale
+  7 days on gets one task (`pacc:<client>`, due 11:00) for its mapped employee —
+  the admins if unmapped. It **completes itself** once the client's first sale is
+  approved (the next run closes it).
+- **Mondays**: each participant's standings as a tray notification (points and
+  place, SIP rank and gap, forts won, the next fort) — deduped by title; and one
+  task for the admins to type AUM / Live SIP when they are over 6 days old.
+- **19 February** (Shiv Jayanti, a fixed date): the current leaders — points,
+  SIP, COB, new accounts — to every active employee.
+- Tasks land in a "Campaign" `TaskCategory`, created by the system user.
+- `clients.test.test_campaign_nudges` pins it.
+
 ## The employee dashboard is a game (services/outlook)
 
 - **Order is the point** (owner's call, 2026-12-16): live campaigns first, then
@@ -1443,6 +1465,12 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
 
 ## Dates are Asia/Kolkata (`timezone.localdate()`, never `now().date()`)
 
+- **The server's cron runs on UTC** (`timedatectl`: Etc/UTC). A CRONJOBS time is
+  a UTC time: the older entries' comments say "8:45 AM" but they fire at 08:45
+  UTC = 14:15 IST (found 2027-01-01, not yet changed — moving them changes when
+  every reminder rings, so it is the owner's call). New entries are written in
+  UTC with the IST time in the comment (`campaign_nudges`: 03:50 UTC = 09:20 IST).
+
 - `timezone.now().date()` is the **UTC** date and `date.today()` is the
   *server's* clock, which is UTC on the droplet — both a day behind from
   midnight to 05:30 IST. 27 call sites used them until 2027-01-01 (dashboards,
@@ -1586,6 +1614,10 @@ Production is a 1-vCPU / 1 GB droplet, so every fixed per-request cost counts.
   (17 rules) and pins the scale maths.
 
 ## Deploy checklist (web)
+
+- **Production runs Python 3.10** (local is 3.12). No 3.12-only syntax — e.g.
+  re-using the outer quote inside an f-string. `python3.10 -m compileall -q
+  clients config` catches it before a deploy does.
 
 1. `dev` green: `manage.py test clients` + `manage.py check` + `makemigrations --check`.
 2. `git push origin dev:main`

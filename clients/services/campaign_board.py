@@ -120,7 +120,7 @@ def _fort(t, rows, today):
     total = _upto(rows, t.by_date)
     value = t.value or ZERO
     state = "won" if value and total >= value else ("missed" if today > t.by_date else "open")
-    return {"label": t.label, "metric": t.metric, "by_date": t.by_date, "total": total, "value": value,
+    return {"pk": t.pk, "label": t.label, "metric": t.metric, "by_date": t.by_date, "total": total, "value": value,
             "state": state, "progress": min(total / value * 100, Decimal("100")) if value else Decimal("0")}
 
 

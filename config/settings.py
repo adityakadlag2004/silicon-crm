@@ -201,6 +201,11 @@ CRONJOBS = [
     # Last month's celebration winners, pushed to every active employee. 10 AM
     # on the 2nd — a day's grace for month-end sales awaiting approval.
     ('0 10 2 * *', 'django.core.management.call_command', ['celebration_announce']),
+    # Running campaigns: fort-deadline nudges (7 and 2 days out), the chase on
+    # clients added a week ago with no sale, Monday standings + figures, the
+    # 19 Feb leaders. Switched-off campaigns are never touched.
+    # The server's cron runs on UTC: 03:50 UTC = 09:20 IST.
+    ('50 3 * * *', 'django.core.management.call_command', ['campaign_nudges']),
 ]
 
 
