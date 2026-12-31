@@ -710,9 +710,56 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   months after** and is to be *listed*, not tracked — phase 2. Everyone takes
   part; the leaderboard is open to all (owner's call: competition); a new account
   = a client created in the window with at least one approved sale, credited to
-  its first sale's seller. Phase 2 (targets, forts, traction cards, accounts,
-  leaderboard, COB Part 2 list, calculator) needs one migration and is not built.
+  its first sale's seller.
 - `clients.test.test_campaign_jfm` pins it.
+
+## Campaign targets and the board (JFM phase 2)
+
+- **A target is kept apart from what pays.** `CampaignTarget` (migration 0149)
+  is the number (value, per employee/team, each month/whole campaign); the
+  `metric` key is the counting rule, in `services/campaign_board` and nowhere
+  else; the money, if any, is a `CampaignProduct` line on the same product. A
+  metric with no line reads **"Incentive: to be announced"** — adding a Health
+  or Life line later on the builder is the whole change. New accounts have no
+  line type yet, so an accounts incentive *is* a code change.
+- **A row with `by_date` is a checkpoint (a fort)**: recognition only, won when
+  the total from the window's start to that date meets the value; SIP and
+  accounts forts are separate rows, so each is won separately.
+- **Counting** (`campaign_board`): approved sales of the metric's product code,
+  sub-products rolled up, dated in the window. Health = Fresh only, one year of
+  a multiyear premium (`_ANNUAL_SLICE`, the health ladder's volume). Life =
+  `amount`. **A new account** = a client created in the window with an approved
+  sale, counted in the month of its first sale, credited to that sale's seller;
+  a PAN already on an older client makes it a duplicate. Created with no
+  approved sale = pending. AUM and the Live SIP book have no feed — their
+  figure is typed into `actual_value` (Live SIP shows % of the climb from
+  `base_value`).
+- **Team targets** for per-employee numbers = value × participants (× months for
+  a monthly one). **Participants = every active employee except admins**; team
+  *achieved* counts everyone's sales, admins included.
+- **The board** (`/clients/campaigns/board/`, Incentives → Campaign Board, a
+  Thunder registry line) opens on the switched-on campaign: traction as the KPI
+  strip, leaders, and SIP / COB / New accounts tabs with ranks, next rank, forts,
+  the pending accounts and the **COB Part 2 list**. **Open to everyone, names and
+  figures included** (owner's call 2026-12-28 — competition is the point; it is
+  the one screen that breaks "an employee never sees a colleague's figure"). A
+  draft opens only for campaign managers via `?id=` and reads "nothing running"
+  to anyone else. The employee dashboard carries their row
+  (`campaigns/_my_campaign.html`) while a campaign with targets runs.
+- **COB Part 2 is listed, never credited**: `CampaignProduct.later_points_per_unit`
+  / `later_months` (180 per ₹1,00,000 after 12 months) put each COB sale on the
+  board's "Part 2 still to fall due" list with its due date; whoever pays it
+  decides on the assets still with us. Part 1 is the line's ordinary points.
+- Targets are edited on the Preview page (`campaign_target_save`): free in
+  draft, **Confirm tick while live**, every change an AuditLog row.
+- **Both calculators know the campaign.** The employee Incentive Calculator
+  quotes a live campaign's line instead of the rule it replaces
+  (`_campaign_line`); Try a sale on the structure page has a "Price under"
+  campaign picker (drafts included) and prints the later part.
+- `seed_jfm_campaign` fills in the 13 JFM rows (7 targets, 6 forts) and COB's
+  later part only where missing. Not on the Android app yet: the phone shows the
+  plain campaign cards.
+- `clients.test.test_campaign_board` pins it.
 
 ## The employee dashboard is a game (services/outlook)
 

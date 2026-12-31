@@ -652,8 +652,20 @@ def incentive_calculator(request):
     lines = []
     banked_total = Decimal("0")
     added_total = Decimal("0")
+    # A live campaign replaces its product's rule, so a sale of it is quoted
+    # off the campaign's line — the regular rate would promise the wrong money.
+    from ..services import campaigns as campaign_svc
+    live = {ch["cp"].product_ref_id: ch for ch in campaign_svc.live_challenges(target, today)}
     for rule in rules:
         is_health = bool(rule.product_ref and rule.product_ref.is_health)
+        ch = live.get(rule.product_ref_id)
+        if ch:
+            line = _campaign_line(rule, ch, added.get(rule.id))
+            banked_total += line["booked"]
+            added_total += line["added"]
+            if line["booked"] or line["volume"] or line["assumed"]:
+                lines.append(line)
+            continue
         volume, _bonus, booked = incentives_service.period_totals(
             rule, target, today, is_health=is_health)
         extra = added.get(rule.id)
@@ -738,6 +750,31 @@ def incentive_calculator(request):
         "has_assumptions": bool(added),
         "today": today,
     })
+
+
+def _campaign_line(rule, ch, extra):
+    """One calculator row priced by a live campaign line (services/campaigns):
+    what this person has in the campaign, plus what they typed in."""
+    from ..services import campaigns as campaign_svc
+
+    cp, banked = ch["cp"], ch["cumulative"]
+    assumed = (extra["fresh"] + extra["port"]) if extra else Decimal("0")
+    final = banked + assumed
+    nxt, top = None, False
+    if cp.benefit_type != cp.BENEFIT_UNIT:  # a flat rate has no next step
+        prog = campaign_svc._slab_progress(cp, final)
+        top = prog["top_reached"]
+        if not top:
+            nxt = {"gap": prog["amount_to_next"], "slab": {"threshold": prog["next_threshold"]},
+                   "worth": campaign_svc.campaign_value(cp, prog["next_threshold"])
+                   - campaign_svc.campaign_value(cp, final)}
+    return {
+        "rule": rule, "campaign": ch["campaign"], "rank": campaign_svc.rank_of(cp, final),
+        "period_label": f"{ch['campaign']} — the whole campaign",
+        "volume": banked, "booked": ch["earned_points"], "assumed": assumed, "port_assumed": Decimal("0"),
+        "added": campaign_svc.campaign_value(cp, final) - campaign_svc.campaign_value(cp, banked),
+        "final_volume": final, "bonus": Decimal("0"), "next": nxt, "top": top,
+    }
 
 
 def _life_ladder_section(request, target, can_pick):
@@ -875,6 +912,12 @@ def incentive_structure(request):
         "is_health": bool(r.product_ref and r.product_ref.is_health),
     } for r in rules]
 
+    from ..models import Campaign
+    from ..services import campaigns as campaign_svc
+    today = timezone.localdate()
+    try_campaigns = list(Campaign.objects.filter(end_date__gte=today)
+                         .prefetch_related("products__slabs", "products__product_ref"))
+
     trial = None
     picked = request.GET.get("rule") or ""
     if picked:
@@ -892,7 +935,25 @@ def incentive_structure(request):
             policy_type=policy_type if is_health else "",
             is_health=is_health,
         )
+        camp = next((c for c in try_campaigns if str(c.id) == request.GET.get("campaign")), None)
+        cp = next((cp for cp in camp.products.all() if rule and cp.product_ref_id == rule.product_ref_id),
+                  None) if camp else None
+        if cp is not None:
+            # Priced as the campaign would: the total so far plus this sale,
+            # less what the total so far is already worth.
+            pays = campaign_svc.campaign_value(cp, prior + credit) - campaign_svc.campaign_value(cp, prior)
+            rank = campaign_svc.rank_of(cp, prior + credit)
+            basis = (f"{camp.name}{'' if camp.is_active else ' (draft — not live)'}: ₹{inr(prior + credit)} "
+                     f"in the campaign{' → ' + rank if rank else ''}.")
+            if cp.later_points_per_unit and cp.unit_amount:
+                basis += (f" A further {inr(credit / cp.unit_amount * cp.later_points_per_unit)} pts falls due "
+                          f"{cp.later_months} months after the sale (listed, paid by hand).")
+            result = {"base": pays, "bonus": Decimal("0"), "total": pays, "basis": basis}
+        elif camp:
+            result = dict(result, basis=f"{camp.name} has no {rule.product_ref.name if rule and rule.product_ref else 'such'} "
+                                        f"line, so the regular rule prices it. " + result["basis"])
         trial = {
+            "campaign": camp,
             "rule": rule, "amount": amount, "credit": credit, "prior_volume": prior,
             "policy_years": years, "policy_type": policy_type, "is_health": is_health,
             "result": result,
@@ -914,6 +975,7 @@ def incentive_structure(request):
         "cards": cards,
         "rules": rules,
         "trial": trial,
+        "try_campaigns": try_campaigns,
     })
 
 

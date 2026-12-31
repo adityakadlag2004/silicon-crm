@@ -54,6 +54,7 @@ _RAW = [
     ("Approve Sales", "approve_sales", "Sales", "check-circle-fill", "pending approval verify reject sales", "can_approve"),
     ("Call Follow-ups", "my_call_followups", "Sales", "telephone-forward-fill", "calls callbacks reminders phone dial missed", None),
     ("Incentive Calculator", "incentive_calculator", "Incentives", "calculator-fill", "points earn what if commission bonus how much", None),
+    ("Campaign Board", "campaign_board", "Incentives", "flag-fill", "jfm leaderboard forts rank targets traction new accounts cob sip campaign standings", None),
     ("Future Points", "future_points", "Incentives", "hourglass-split", "multiyear accrual owed pending points statement", None),
     ("Life Bonus Status", "future_points#life-bonus", "Incentives", "graph-up-arrow", "fy ladder prize life bonus rung", "can_incentives"),
     ("Incentive Structure", "incentive_structure", "Incentives", "diagram-3-fill", "rules slabs rates commission structure", "can_incentives"),

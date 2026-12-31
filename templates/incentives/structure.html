@@ -68,6 +68,18 @@
         {% endfor %}
       </select>
     </div>
+    {% if try_campaigns %}
+    <div class="col-12 col-md-4">
+      <label class="form-label" for="calc-campaign">Price under</label>
+      <select class="form-select" name="campaign" id="calc-campaign">
+        <option value="">Regular rules</option>
+        {% for c in try_campaigns %}
+          <option value="{{ c.id }}" {% if trial.campaign.id == c.id %}selected{% endif %}>{{ c.name }}{% if not c.is_active %} (draft){% endif %}</option>
+        {% endfor %}
+      </select>
+      <div class="form-text">Under a campaign, "already sold" is the person's campaign total.</div>
+    </div>
+    {% endif %}
     <div class="col-12 col-md-3">
       <button class="ki-btn ki-btn-primary w-100" type="submit">
         <i class="bi bi-play-fill"></i> Calculate

@@ -48,6 +48,7 @@ from .incentives import (  # noqa: F401
     IncentiveRule,
     IncentiveSlab,
     Campaign,
+    CampaignTarget,
     CampaignProduct,
     CampaignSlab,
     campaign_product_overlaps,

@@ -1009,6 +1009,14 @@ def employee_dashboard(request):
     # ── Gamified Campaign Challenges ── (shared with the app home)
     from ..services.campaigns import live_challenges
     campaign_challenges = live_challenges(emp, today)
+    # The running campaign's targets and forts, this person's row of the board.
+    from ..services import campaign_board
+    my_campaign = None
+    running = campaign_board.current(today)
+    if running and running.end_date >= today and running.targets.exists():
+        board = campaign_board.board(running, today)
+        my_campaign = {"board": board, "me": next(
+            (r for r in board["standings"] if r["employee"].pk == emp.pk), None)}
 
     # ── Redesigned personal overview: my day, am-I-on-track by product, trend ──
     from ..models import Task
@@ -1124,6 +1132,7 @@ def employee_dashboard(request):
         "month_end": month_end,
         "now_ts": now_ts,
         "campaign_challenges": campaign_challenges,
+        "my_campaign": my_campaign,
         "game": game,
         "kyc_missing_count": _kyc_missing_count(request.user),
     }

@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 
 logger = logging.getLogger(__name__)
 
+from django import forms
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
@@ -23,6 +24,7 @@ from django.views.decorators.http import require_POST
 from django.utils import timezone
 
 from .. import permissions
+from ..services import campaign_board as board_svc
 from ..services import campaigns as campaign_svc
 from ..templatetags.custom_filters import inr
 from ..models import (
@@ -30,13 +32,21 @@ from ..models import (
     Campaign,
     CampaignProduct,
     CampaignSlab,
+    CampaignTarget,
     Product,
     campaign_product_overlaps,
 )
 
 CAMPAIGN_FIELDS = ("name", "description", "start_date", "end_date", "is_active")
-LINE_FIELDS = ("benefit_type", "unit_amount", "points_per_unit")
+LINE_FIELDS = ("benefit_type", "unit_amount", "points_per_unit", "later_points_per_unit", "later_months")
 SLAB_FIELDS = ("label", "threshold", "payout")
+TARGET_FIELDS = ("metric", "label", "value", "per", "period", "by_date", "base_value", "actual_value", "actual_on")
+
+
+class CampaignTargetForm(forms.ModelForm):
+    class Meta:
+        model = CampaignTarget
+        fields = TARGET_FIELDS
 
 
 def _can_manage(request):
@@ -353,6 +363,11 @@ def update_campaign_product(request, product_id):
             cp.unit_amount = _dec(data["unit_amount"])
         if "points_per_unit" in data:
             cp.points_per_unit = _dec(data["points_per_unit"])
+        if "later_points_per_unit" in data:
+            cp.later_points_per_unit = _dec(data["later_points_per_unit"])
+        if "later_months" in data:
+            months = _dec(data["later_months"])
+            cp.later_months = int(months) if months and months > 0 else None
         if cp.benefit_type != CampaignProduct.BENEFIT_TARGET and (not cp.unit_amount or cp.unit_amount <= 0):
             return JsonResponse({"error": "Unit amount must be positive."}, status=400)
         cp.save()
@@ -517,6 +532,8 @@ def campaign_preview(request, campaign_id):
         "tries": tries,
         "today": today,
         "to_reprice": campaign_svc.window_sales(camp, camp.start_date, camp.end_date).count(),
+        "targets": list(camp.targets.all()),
+        "target_form": CampaignTargetForm(),
         "can_switch": permissions.is_admin(request.user),
         "can_switch_off": camp.is_active and camp.end_date >= today,
     })
@@ -557,3 +574,95 @@ def campaign_switch(request, campaign_id):
     messages.success(request, f"'{camp.name}' is {'live' if turn_on else 'switched off'}. "
                               f"{n} sale{'s' if n != 1 else ''} re-priced.")
     return back
+
+
+@login_required
+@require_POST
+def campaign_target_save(request, campaign_id):
+    """Add, edit or (``delete=1``) remove one target or checkpoint, from the
+    campaign's Preview page. A live campaign needs the confirm tick; every
+    change is on the audit log with before/after."""
+    camp = get_object_or_404(Campaign, id=campaign_id)
+    back = redirect(reverse("clients:campaign_preview", args=[camp.id]) + "#targets")
+    if not _can_manage(request):
+        messages.error(request, "You do not have permission to change campaign targets.")
+        return redirect("clients:admin_dashboard")
+    if camp.is_active and request.POST.get("confirm_live") != "yes":
+        messages.error(request, f"'{camp.name}' is live — tick Confirm to change a target. Nothing was saved.")
+        return back
+    target = (get_object_or_404(CampaignTarget, pk=request.POST["target_id"], campaign=camp)
+              if request.POST.get("target_id") else CampaignTarget(campaign=camp))
+    before = _snap(target, TARGET_FIELDS) if target.pk else {}
+    if request.POST.get("delete") == "1":
+        if target.pk:
+            _audit(request, camp, f"target removed: {target.label or target.get_metric_display()}", before=before)
+            target.delete()
+            messages.success(request, "Target removed.")
+        return back
+    form = CampaignTargetForm(request.POST, instance=target)
+    if not form.is_valid():
+        messages.error(request, "Not saved — " + "; ".join(
+            f"{form.fields[k].label if k in form.fields else k}: {v[0]}" for k, v in form.errors.items()))
+        return back
+    form.save()
+    _audit(request, camp, f"target saved: {target.label or target.get_metric_display()}",
+           before, _snap(target, TARGET_FIELDS))
+    messages.success(request, "Target saved.")
+    return back
+
+
+@login_required
+def campaign_board(request):
+    """The campaign board — traction against every target, the leaderboard
+    (SIP / COB / New accounts), the forts, pending accounts and the COB part
+    still to fall due. Open to everyone once a campaign is switched on, names
+    and figures included (owner's call 2026-12-28: the competition is the
+    point). A draft opens only for those who manage campaigns, via ``?id=``."""
+    today = timezone.localdate()
+    manage = _can_manage(request)
+    camp = None
+    if request.GET.get("id", "").isdigit():
+        camp = Campaign.objects.filter(pk=request.GET["id"]).first()
+        if camp is not None and not camp.is_active and not manage:
+            camp = None  # a draft is the admin's alone — read as "nothing running"
+    else:
+        camp = board_svc.current(today)
+    crumbs = [{"label": "Incentives", "url": reverse("clients:incentive_calculator")}, {"label": "Campaign Board"}]
+    if camp is None:
+        return render(request, "campaigns/board.html", {"b": None, "crumbs": crumbs, "manage": manage})
+
+    b = board_svc.board(camp, today)
+    tab = request.GET.get("tab")
+    if tab not in ("sip", "cob", "accounts"):
+        tab = "sip"
+    b["standings"].sort(key=lambda r: (r[tab], r["employee"].pk), reverse=True)
+    crumbs[-1]["label"] = camp.name
+    return render(request, "campaigns/board.html", {
+        "b": b, "camp": camp, "tab": tab, "manage": manage, "today": today,
+        "crumbs": crumbs, "kpis": [_card_kpi(c) for c in b["cards"]] + [
+            {"label": "Days left", "value": b["days_left"], "color": "#475569",
+             "sub": f"ends {camp.end_date:%d %b %Y}"}],
+        "tabs": [{"key": k, "label": label, "active": k == tab}
+                 for k, label in (("sip", "SIP"), ("cob", "COB"), ("accounts", "New accounts"))],
+    })
+
+
+def _card_kpi(c):
+    """One traction card as a KPI tile: achieved, then target, % and money."""
+    def fmt(v):
+        return f"{v:,.0f}" if c["count"] else f"₹{inr(v)}"
+    parts = []
+    if c.get("monthly") and c.get("month_achieved") is not None:
+        month = f"{c['month']:%b}: {fmt(c['month_achieved'])}"
+        parts.append(month + (f" of {fmt(c['month_goal'])}" if c.get("month_goal") else ""))
+    if c.get("goal"):
+        goal = f"target {fmt(c['goal'])}"
+        if c.get("pct") is not None:
+            goal += f" · {c['pct']:.0f}%" + (" of the climb" if c["typed"] else "")
+        parts.append(goal)
+    if c["typed"] and c.get("on"):
+        parts.append(f"as of {c['on']:%d %b}")
+    parts.append(c["incentive"])
+    achieved = c.get("achieved")
+    return {"label": c["label"], "value": "Not entered" if achieved is None else fmt(achieved),
+            "sub": " · ".join(parts), "color": "#B45309" if "announced" in c["incentive"] else "#4338CA"}

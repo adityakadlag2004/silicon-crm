@@ -60,6 +60,20 @@
   </div>
 </div>
 
+<div class="ki-card mb-3" id="targets">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <h3 class="cs-h mt-0 mb-0"><i class="bi bi-bullseye me-1"></i> Targets &amp; checkpoints</h3>
+    <a href="{% url 'clients:campaign_board' %}?id={{ camp.id }}" class="ki-btn ki-btn-secondary ki-btn-sm"><i class="bi bi-flag"></i> Open the board</a>
+  </div>
+  <p class="text-muted mt-1" style="font-size:.85rem;">
+    What the campaign chases, kept apart from what it pays: a number with no product line above shows
+    "Incentive: to be announced". A row with a <strong>by date</strong> is a checkpoint (a fort) — recognition only.
+    AUM and the Live SIP book have no feed: type the latest figure in <em>Actual</em>.
+  </p>
+  {% for t in targets %}{% include "campaigns/_target_form.html" with t=t %}{% endfor %}
+  {% include "campaigns/_target_form.html" with t=None %}
+</div>
+
 {% if lines %}
 <div class="ki-card mb-3">
   <h3 class="cs-h mt-0"><i class="bi bi-calculator me-1"></i> Try an amount</h3>
@@ -173,11 +187,12 @@
 {% endif %}
 
 <style>
-.cp-banner { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .8rem; padding:.7rem 1rem; border-radius:10px;
-  margin-bottom:1rem; font-weight:800; letter-spacing:.03em; background:#E2E8F0; color:#334155; }
-.cp-banner span { font-weight:500; letter-spacing:0; font-size:.88rem; }
-.cp-banner-draft { background:#FEF3C7; color:#92400E; border:1px solid #F59E0B; }
-.cp-banner-live { background:#DCFCE7; color:#166534; border:1px solid #22C55E; }
+.cp-tform { display:flex; flex-wrap:wrap; gap:.4rem .6rem; align-items:flex-end; padding:.6rem 0; border-top:1px solid var(--ki-border); }
+.cp-tform label { display:flex; flex-direction:column; font-size:.72rem; font-weight:600; color:var(--ki-text-secondary); min-width:7rem; flex:1 1 7rem; }
+.cp-tform .cp-tconfirm { flex-direction:row; align-items:center; gap:.3rem; min-width:auto; flex:0 0 auto; }
+.cp-tform-new { background:var(--ki-body); border-radius:8px; padding:.6rem; }
+.cp-tbtns { display:flex; gap:.3rem; }
+.cp-tdel { background:#fee2e2; color:#dc2626; }
 .cs-h { font-size:.95rem; font-weight:700; color:var(--ki-dark); margin:1rem 0 .4rem; }
 </style>
 {% endblock %}

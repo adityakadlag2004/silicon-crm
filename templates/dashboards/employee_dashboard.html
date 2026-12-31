@@ -8,6 +8,7 @@
 {% include "dashboards/_kyc_banner.html" %}
 {% include "dashboards/_profile_prompt.html" %}
 
+{% if my_campaign %}{% include "campaigns/_my_campaign.html" with b=my_campaign.board me=my_campaign.me %}{% endif %}
 <!-- 🎯 Active Campaign Challenges (gamified) -->
 {% if campaign_challenges %}
 <div class="campaign-arena mb-3">

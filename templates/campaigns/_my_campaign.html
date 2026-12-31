@@ -1,0 +1,59 @@
+{% load custom_filters %}
+{% comment %}
+  The employee dashboard's row of the running campaign's board
+  (services/campaign_board.board): their own targets this month and for the
+  whole campaign, the team targets they feed, their SIP rank and their forts.
+{% endcomment %}
+<div class="ki-card mb-3 mc-card">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+    <div>
+      <div class="mc-title"><i class="bi bi-flag-fill"></i> {{ b.campaign.name }}</div>
+      <div class="text-muted" style="font-size:.84rem;">{{ b.days_left }} day{{ b.days_left|pluralize }} left · {{ b.month|date:"F" }}</div>
+    </div>
+    <a href="{% url 'clients:campaign_board' %}" class="ki-btn ki-btn-secondary ki-btn-sm"><i class="bi bi-trophy"></i> Leaderboard</a>
+  </div>
+
+  {% if me %}
+  {% if me.rank %}
+  <div class="mc-rank mt-2">
+    <span class="mc-rank-name">{{ me.rank }}</span>
+    <span>₹{{ me.sip|inr }} SIP · {{ me.sip_points|inr }} pts</span>
+    {% if me.next_rank %}<span class="text-muted">₹{{ me.to_next|inr }} more → {{ me.next_rank }}</span>{% else %}<span class="text-muted">Top rank</span>{% endif %}
+  </div>
+  {% endif %}
+
+  <div class="mc-grid mt-2">
+    {% for m in me.mine %}
+    <div class="mc-item">
+      <div class="mc-label">{{ m.label }}</div>
+      {% if m.monthly %}
+      <div class="mc-num">{% if m.count %}{{ m.month_achieved|floatformat:0 }}{% else %}₹{{ m.month_achieved|inr }}{% endif %}{% if m.month_goal %} <span>/ {% if m.count %}{{ m.month_goal|floatformat:0 }}{% else %}₹{{ m.month_goal|inr }}{% endif %} this month</span>{% endif %}</div>
+      {% endif %}
+      <div class="mc-sub">{% if m.count %}{{ m.achieved|floatformat:0 }}{% else %}₹{{ m.achieved|inr }}{% endif %}{% if m.goal %} of {% if m.count %}{{ m.goal|floatformat:0 }}{% else %}₹{{ m.goal|inr }}{% endif %} for the campaign{% endif %}</div>
+      {% if m.goal %}<div class="progress mt-1" style="height:5px;" role="progressbar" aria-label="{{ m.label }} progress"><div class="progress-bar" style="width:{% widthratio m.achieved m.goal 100 %}%;"></div></div>{% endif %}
+    </div>
+    {% endfor %}
+    {% for c in b.cards %}{% if c.per == "team" and not c.typed and c.goal %}
+    <div class="mc-item">
+      <div class="mc-label">{{ c.label }} <span class="text-muted">· team</span></div>
+      {% if c.monthly %}<div class="mc-num">₹{{ c.month_achieved|inr }} <span>/ ₹{{ c.month_goal|inr }} this month</span></div>{% endif %}
+      <div class="mc-sub">₹{{ c.achieved|inr }} of ₹{{ c.goal|inr }} · {{ c.incentive }}</div>
+    </div>
+    {% endif %}{% endfor %}
+  </div>
+
+  {% if me.forts %}
+  <div class="mt-2">{% for f in me.forts %}{% include "campaigns/_fort.html" %}<span class="text-muted" style="font-size:.74rem;margin-right:.5rem;">{% if f.metric == "sip" %}SIP{% else %}Accounts{% endif %}</span>{% endfor %}</div>
+  {% endif %}
+  {% endif %}
+</div>
+<style>
+.mc-title { font-size:1.08rem; font-weight:800; color:var(--ki-dark); }
+.mc-rank { display:flex; flex-wrap:wrap; gap:.3rem .9rem; align-items:baseline; font-size:.9rem; }
+.mc-rank-name { font-size:1.05rem; font-weight:800; color:var(--ki-primary); }
+.mc-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:.6rem; }
+.mc-item { background:var(--ki-body); border-radius:10px; padding:.55rem .7rem; }
+.mc-label { font-size:.74rem; font-weight:700; text-transform:uppercase; letter-spacing:.02em; color:var(--ki-text-secondary); }
+.mc-num { font-size:1.05rem; font-weight:800; }
+.mc-num span, .mc-sub { font-size:.8rem; font-weight:500; color:var(--ki-text-secondary); }
+</style>

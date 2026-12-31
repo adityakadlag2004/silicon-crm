@@ -211,6 +211,14 @@ class CampaignProduct(models.Model):
         max_digits=12, decimal_places=3, null=True, blank=True,
         help_text="Points awarded per unit_amount. Used for the 'Custom points per unit' benefit.",
     )
+    # A second part paid later (JFM COB: a further 0.18% a year on). LISTED on
+    # the campaign board with its due date, never credited by the system —
+    # whether it is paid depends on the assets still being with us.
+    later_points_per_unit = models.DecimalField(
+        max_digits=12, decimal_places=3, null=True, blank=True,
+        help_text="Further points per unit_amount, due later_months after the sale. Listed, not credited.",
+    )
+    later_months = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Meta:
         unique_together = [("campaign", "product_ref")]
@@ -247,6 +255,53 @@ class CampaignSlab(models.Model):
 
     def __str__(self):
         return f"{self.campaign_product.product_ref.name} – ₹{self.threshold} → {self.payout} pts"
+
+
+class CampaignTarget(models.Model):
+    """A number a campaign is chasing, kept apart from what pays.
+
+    The target is this row; what counts is the metric (services/campaign_board);
+    what it pays, if anything, is a CampaignProduct line on the same product. A
+    metric with no line reads "Incentive: to be announced", and a line can be
+    added later on the builder with no code change. A row with ``by_date`` is a
+    checkpoint (a fort): recognition only, reached when the total from the
+    campaign's start to that date meets ``value``.
+    """
+
+    METRIC_CHOICES = [
+        ("aum", "AUM"),
+        ("live_sip", "Live SIP book"),
+        ("sip", "SIP sold"),
+        ("cob", "COB"),
+        ("accounts", "New accounts"),
+        ("health", "Fresh health premium"),
+        ("life", "New life premium"),
+    ]
+    # The products a metric reads, by catalog code; sub-products roll up.
+    PRODUCT_CODES = {"sip": "SIP", "cob": "COB", "health": "HEALTH_INS", "life": "LIFE_INS"}
+    TYPED = {"aum", "live_sip"}  # no feed: the achieved figure is typed in
+    PER_CHOICES = [("employee", "Per employee"), ("team", "Team")]
+    PERIOD_CHOICES = [("campaign", "Whole campaign"), ("month", "Each month")]
+
+    campaign = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name="targets")
+    metric = models.CharField(max_length=12, choices=METRIC_CHOICES)
+    label = models.CharField(max_length=100, blank=True, help_text="e.g. 'तोरणा (Torna)' on a checkpoint")
+    value = models.DecimalField(max_digits=16, decimal_places=2, null=True, blank=True,
+                                help_text="Blank = no target yet; the achieved figure still shows.")
+    per = models.CharField(max_length=10, choices=PER_CHOICES, default="employee")
+    period = models.CharField(max_length=10, choices=PERIOD_CHOICES, default="campaign")
+    by_date = models.DateField(null=True, blank=True, help_text="Set = a checkpoint to reach by this date.")
+    base_value = models.DecimalField(max_digits=16, decimal_places=2, null=True, blank=True,
+                                     help_text="Where the figure stood at the start (Live SIP).")
+    actual_value = models.DecimalField(max_digits=16, decimal_places=2, null=True, blank=True,
+                                       help_text="The latest figure, typed in (AUM, Live SIP).")
+    actual_on = models.DateField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["by_date", "id"]
+
+    def __str__(self):
+        return f"{self.campaign.name} – {self.label or self.get_metric_display()}"
 
 
 def campaign_product_overlaps(product_ref, start_date, end_date, exclude_campaign_id=None):

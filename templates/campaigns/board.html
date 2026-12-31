@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% load custom_filters %}
+{% block title %}{% if b %}{{ camp.name }} · Board{% else %}Campaign Board{% endif %}{% endblock %}
+{% block page_title %}Campaign Board{% endblock %}
+{% block content %}
+{% comment %}
+  campaign_board: services/campaign_board.board — traction (the KPI strip),
+  leaders, then one leaderboard per tab. Open to everyone while the campaign is
+  switched on, names and figures included (owner's call 2026-12-28).
+{% endcomment %}
+
+{% if not b %}
+<div class="ki-card text-center text-muted py-5">
+  <i class="bi bi-flag" style="font-size:2.5rem;"></i>
+  <p class="mt-2 mb-0">No campaign is running right now.</p>
+  {% if manage %}<p class="mt-2 mb-0"><a href="{% url 'clients:manage_campaigns' %}?view=builder">Campaigns builder</a> — a draft's board opens from its Preview.</p>{% endif %}
+</div>
+{% else %}
+
+{% if not camp.is_active %}
+<div class="cp-banner cp-banner-draft" role="status">
+  <i class="bi bi-cone-striped"></i> DRAFT – NOT LIVE
+  <span>Only you can see this board. Employees see nothing until it is switched on.</span>
+</div>
+{% endif %}
+
+<div class="ki-card mb-3">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+    <div>
+      <h2 class="ki-section-title mb-1"><i class="bi bi-flag-fill"></i> {{ camp.name }}</h2>
+      <div class="text-muted" style="font-size:.88rem;">
+        {{ camp.start_date|date:"d M Y" }} &ndash; {{ camp.end_date|date:"d M Y" }} · {{ b.participants }} taking part
+        {% if b.days_left %}· <strong>{{ b.days_left }} day{{ b.days_left|pluralize }} left</strong>{% endif %}
+      </div>
+    </div>
+    {% if manage %}<a href="{% url 'clients:campaign_preview' camp.id %}" class="ki-btn ki-btn-secondary ki-btn-sm"><i class="bi bi-sliders"></i> Setup &amp; preview</a>{% endif %}
+  </div>
+  <div class="cb-leaders mt-3">
+    {% with l=b.leaders.sip %}{% if l and l.sip %}<div><span class="k">SIP leader</span> 🚩 {{ l.employee }} · ₹{{ l.sip|inr }}</div>{% endif %}{% endwith %}
+    {% with l=b.leaders.cob %}{% if l and l.cob %}<div><span class="k">COB leader</span> 🚩 {{ l.employee }} · ₹{{ l.cob|inr }}</div>{% endif %}{% endwith %}
+    {% with l=b.leaders.accounts %}{% if l and l.accounts %}<div><span class="k">New accounts leader</span> 🚩 {{ l.employee }} · {{ l.accounts|floatformat:0 }}</div>{% endif %}{% endwith %}
+  </div>
+</div>
+
+<nav class="ki-rtabs" aria-label="Leaderboards">
+  {% for t in tabs %}
+  <a href="?{% if not camp.is_active %}id={{ camp.id }}&amp;{% endif %}tab={{ t.key }}" class="ki-rtab{% if t.active %} active{% endif %}"{% if t.active %} aria-current="page"{% endif %}>{{ t.label }}</a>
+  {% endfor %}
+</nav>
+
+{% if tab == "sip" %}
+<div class="ki-table-scroll">
+  <table class="ki-table">
+    <thead><tr><th>#</th><th>Employee</th><th class="text-end">SIP total</th><th>Rank</th><th>Next rank</th><th class="text-end">Points</th><th>Forts (SIP)</th></tr></thead>
+    <tbody>
+    {% for r in b.standings %}
+      <tr>
+        <td>{{ forloop.counter }}</td>
+        <td><strong>{{ r.employee }}</strong></td>
+        <td class="text-end">₹{{ r.sip|inr }}</td>
+        <td>{{ r.rank|default:"—" }}</td>
+        <td>{% if r.next_rank %}₹{{ r.to_next|inr }} → {{ r.next_rank }}{% else %}Top rank{% endif %}</td>
+        <td class="text-end"><strong>{{ r.sip_points|inr }}</strong></td>
+        <td>{% for f in r.forts %}{% if f.metric == "sip" %}{% include "campaigns/_fort.html" %}{% endif %}{% endfor %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% elif tab == "cob" %}
+<div class="ki-table-scroll">
+  <table class="ki-table">
+    <thead><tr><th>#</th><th>Employee</th><th class="text-end">COB total</th><th class="text-end">Points now</th><th class="text-end">Due after 12 months</th></tr></thead>
+    <tbody>
+    {% for r in b.standings %}
+      <tr>
+        <td>{{ forloop.counter }}</td>
+        <td><strong>{{ r.employee }}</strong></td>
+        <td class="text-end">₹{{ r.cob|inr }}</td>
+        <td class="text-end"><strong>{{ r.cob_points|inr }}</strong></td>
+        <td class="text-end">{{ r.cob_later|inr }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<h3 class="cs-h"><i class="bi bi-hourglass-split me-1"></i> Part 2 still to fall due</h3>
+<p class="text-muted" style="font-size:.85rem;">Listed, not paid by the system: on the due date, pay it on the assets still with us.</p>
+{% if b.later %}
+<div class="ki-table-scroll">
+  <table class="ki-table">
+    <thead><tr><th>Due</th><th>Employee</th><th>Client</th><th>Booked</th><th class="text-end">Amount</th><th class="text-end">Part 2 points</th></tr></thead>
+    <tbody>
+    {% for l in b.later %}
+      <tr>
+        <td><strong>{{ l.due|date:"M Y" }}</strong></td>
+        <td>{{ l.sale.employee }}</td>
+        <td>{{ l.sale.client.name }}</td>
+        <td>{{ l.sale.date|date:"d M Y" }}</td>
+        <td class="text-end">₹{{ l.sale.amount|inr }}</td>
+        <td class="text-end">{{ l.points|inr }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}<p class="text-muted">Nothing booked yet.</p>{% endif %}
+
+{% else %}
+<div class="ki-table-scroll">
+  <table class="ki-table">
+    <thead><tr><th>#</th><th>Employee</th><th class="text-end">{{ b.month|date:"M" }}</th><th class="text-end">Campaign</th><th>Forts (Accounts)</th></tr></thead>
+    <tbody>
+    {% for r in b.standings %}
+      <tr>
+        <td>{{ forloop.counter }}</td>
+        <td><strong>{{ r.employee }}</strong></td>
+        <td class="text-end">{{ r.accounts_month|floatformat:0 }}</td>
+        <td class="text-end"><strong>{{ r.accounts|floatformat:0 }}</strong></td>
+        <td>{% for f in r.forts %}{% if f.metric == "accounts" %}{% include "campaigns/_fort.html" %}{% endif %}{% endfor %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<h3 class="cs-h"><i class="bi bi-person-plus me-1"></i> Pending — added, no sale yet</h3>
+{% if b.pending_accounts %}
+<div class="ki-table-scroll">
+  <table class="ki-table">
+    <thead><tr><th>Client</th><th>Added</th><th>Mapped to</th></tr></thead>
+    <tbody>
+    {% for c in b.pending_accounts %}
+      <tr><td><a href="{% url 'clients:client_profile' c.id %}">{{ c.name }}</a></td><td>{{ c.created_at|date:"d M Y" }}</td><td>{{ c.mapped_to|default:"—" }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}<p class="text-muted">None — every client added in the campaign has a sale.</p>{% endif %}
+{% endif %}
+{% endif %}
+
+<style>
+.cb-leaders { display:flex; flex-wrap:wrap; gap:.5rem 1.6rem; font-weight:700; }
+.cb-leaders .k { display:block; font-size:.72rem; font-weight:600; color:var(--ki-text-secondary); text-transform:uppercase; letter-spacing:.02em; }
+.cs-h { font-size:.95rem; font-weight:700; color:var(--ki-dark); margin:1.2rem 0 .4rem; }
+</style>
+{% endblock %}

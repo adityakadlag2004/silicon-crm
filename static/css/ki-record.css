@@ -554,3 +554,14 @@ a.sip-tile:hover { border-color: var(--ki-primary); box-shadow: var(--ki-shadow)
 
 /* The last thing said to the lead, at the top of its page. */
 .ki-quote { border-left: 3px solid var(--ki-primary); padding: .1rem 0 .1rem .7rem; margin: 0; font-size: .92rem; }
+
+/* ── Campaigns: draft/live banner, fort chips (preview, board, dashboard card) ── */
+.cp-banner { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .8rem; padding:.7rem 1rem; border-radius:10px;
+  margin-bottom:1rem; font-weight:800; letter-spacing:.03em; background:#E2E8F0; color:#334155; }
+.cp-banner span { font-weight:500; letter-spacing:0; font-size:.88rem; }
+.cp-banner-draft { background:#FEF3C7; color:#92400E; border:1px solid #F59E0B; }
+.cp-banner-live { background:#DCFCE7; color:#166534; border:1px solid #22C55E; }
+.cb-fort { display:inline-block; font-size:.76rem; font-weight:700; border-radius:999px; padding:.1rem .55rem; margin:0 .25rem .2rem 0; white-space:nowrap; }
+.cb-fort-won { background:#DCFCE7; color:#166534; }
+.cb-fort-open { background:#E0E7FF; color:#3730A3; }
+.cb-fort-missed { background:#F1F5F9; color:#64748B; text-decoration:line-through; }

@@ -4,8 +4,9 @@ Manual tool, not a cron. Switched off is the draft: nothing is paid, employees
 see nothing, and 1 Jan arriving changes neither. An admin switches it on from
 the campaign's Preview page, which shows the money that moves first.
 
-Safe to re-run: if a campaign of this name exists it changes nothing, so an
-admin's later edits on the builder are never overwritten.
+Safe to re-run: it only fills in what is missing — the campaign, its targets
+(if it has none) and COB's later part (if blank) — so an admin's edits on the
+builder and the Preview page are never overwritten.
 """
 from datetime import date
 from decimal import Decimal
@@ -13,7 +14,8 @@ from decimal import Decimal
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from clients.models import Campaign, CampaignProduct, CampaignSlab, Product, campaign_product_overlaps
+from clients.models import (Campaign, CampaignProduct, CampaignSlab, CampaignTarget, Product,
+                            campaign_product_overlaps)
 
 NAME = "JFM 2027"
 START, END = date(2027, 1, 1), date(2027, 3, 31)
@@ -34,15 +36,51 @@ SIP_RANKS = [
     (1000000, 80, "सरनोबत (Sarnobat)"),
 ]
 COB_POINTS_PER_LAKH = 90  # Part 1, 0.09%
+COB_LATER_PER_LAKH, COB_LATER_MONTHS = 180, 12  # Part 2, 0.18% a year on — listed, not credited
+
+# (metric, label, target, per, period, by_date, start figure). A blank target
+# = not decided yet: the achieved figure still shows. Health and life carry no
+# campaign line, so they keep the regular incentive ("to be announced").
+TARGETS = [
+    ("aum", "AUM", None, "team", "campaign", None, None),
+    ("live_sip", "Live SIP book", 19658771, "team", "campaign", None, 16658771),
+    ("sip", "SIP sold", 1000000, "employee", "campaign", None, None),
+    ("cob", "COB", None, "team", "campaign", None, None),
+    ("accounts", "New accounts", 25, "employee", "month", None, None),
+    ("health", "Fresh health premium", 600000, "team", "month", None, None),
+    ("life", "New life premium", 400000, "employee", "month", None, None),
+    # The forts: won separately for SIP and for accounts. Recognition only.
+    ("sip", "तोरणा (Torna)", 250000, "employee", "campaign", date(2027, 1, 31), None),
+    ("accounts", "तोरणा (Torna)", 25, "employee", "campaign", date(2027, 1, 31), None),
+    ("sip", "राजगड (Rajgad)", 600000, "employee", "campaign", date(2027, 2, 28), None),
+    ("accounts", "राजगड (Rajgad)", 50, "employee", "campaign", date(2027, 2, 28), None),
+    ("sip", "रायगड (Raigad)", 1000000, "employee", "campaign", date(2027, 3, 31), None),
+    ("accounts", "रायगड (Raigad)", 75, "employee", "campaign", date(2027, 3, 31), None),
+]
 
 
 class Command(BaseCommand):
-    help = "Create the JFM 2027 campaign switched off (a draft). Changes nothing if it exists."
+    help = "Create the JFM 2027 campaign switched off (a draft); re-running only fills in what is missing."
 
     def handle(self, *args, **opts):
-        if Campaign.objects.filter(name=NAME).exists():
-            self.stdout.write(f"'{NAME}' already exists — nothing changed.")
-            return
+        camp = Campaign.objects.filter(name=NAME).first() or self._create()
+        done = []
+        with transaction.atomic():
+            if not camp.targets.exists():
+                CampaignTarget.objects.bulk_create(
+                    CampaignTarget(campaign=camp, metric=m, label=label, per=per, period=period, by_date=by,
+                                   value=None if v is None else Decimal(v),
+                                   base_value=None if base is None else Decimal(base))
+                    for m, label, v, per, period, by, base in TARGETS)
+                done.append(f"{len(TARGETS)} targets")
+            cob = camp.products.filter(product_ref__code="COB", later_points_per_unit__isnull=True).first()
+            if cob:
+                cob.later_points_per_unit, cob.later_months = Decimal(COB_LATER_PER_LAKH), COB_LATER_MONTHS
+                cob.save(update_fields=["later_points_per_unit", "later_months"])
+                done.append("COB part 2")
+        self.stdout.write(f"'{NAME}' (id {camp.id}): " + (", ".join(done) + " added." if done else "nothing to add."))
+
+    def _create(self):
         sip = Product.objects.filter(code="SIP", parent__isnull=True).first()
         cob = Product.objects.filter(code="COB", parent__isnull=True).first()
         if not (sip and cob):
@@ -65,3 +103,4 @@ class Command(BaseCommand):
                 unit_amount=Decimal("100000"), points_per_unit=Decimal(COB_POINTS_PER_LAKH))
         self.stdout.write(self.style.SUCCESS(
             f"Created '{NAME}' (id {camp.id}), switched off. Switch it on from its Preview page."))
+        return camp

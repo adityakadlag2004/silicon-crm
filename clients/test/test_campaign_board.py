@@ -1,0 +1,243 @@
+"""JFM 2027, phase 2: the targets, the forts, new accounts, the later COB part,
+the board and the calculators. The cases are the owner's own."""
+from datetime import date, datetime
+from decimal import Decimal
+from unittest import mock
+
+from django.contrib.auth.models import User
+from django.core.management import call_command
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from clients.models import AuditLog, Campaign, CampaignTarget, Client, Employee, IncentiveRule, Product, Sale
+from clients.services import campaign_board
+
+D = Decimal
+
+
+def _today(d):
+    return mock.patch("django.utils.timezone.localdate", return_value=d)
+
+
+def _dash_day(d):
+    """The employee dashboard reads ``now().date()``, not localdate."""
+    return mock.patch("clients.views.dashboards.now",
+                      return_value=timezone.make_aware(datetime.combine(d, datetime.min.time().replace(hour=12))))
+
+
+def _quiet(*args):
+    call_command(*args, stdout=open("/dev/null", "w"))
+
+
+class BoardTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        def emp(name, role, first):
+            u = User.objects.create_user(name, password="x", first_name=first)
+            return Employee.objects.create(user=u, role=role, active=True)
+        cls.admin = emp("cb_admin", "admin", "Owner")
+        cls.rep, cls.rep2 = emp("cb_rep", "employee", "Ravi"), emp("cb_rep2", "employee", "Sneha")
+        cls.p = {code: Product.objects.get_or_create(code=code, defaults={"name": name})[0]
+                 for code, name in (("SIP", "SIP"), ("COB", "COB"), ("HEALTH_INS", "Health Insurance"),
+                                    ("LIFE_INS", "Life Insurance"))}
+        cls.sip_rule, _ = IncentiveRule.objects.update_or_create(
+            product="SIP", defaults={"product_ref": cls.p["SIP"], "unit_amount": D("1000"),
+                                     "points_per_unit": D("1"), "active": True})
+        cls.cob_rule, _ = IncentiveRule.objects.update_or_create(
+            product="COB", defaults={"product_ref": cls.p["COB"], "unit_amount": D("100000"),
+                                     "points_per_unit": D("250"), "active": True})
+        cls.old = cls._client("Old Client", date(2026, 11, 1), pan="ABCDE1234F")
+        _quiet("seed_jfm_campaign")
+        cls.camp = Campaign.objects.get(name="JFM 2027")
+
+    @classmethod
+    def _client(cls, name, created, pan=None, mapped=None):
+        c = Client.objects.create(name=name, pan=pan, mapped_to=mapped or cls.rep)
+        Client.objects.filter(pk=c.pk).update(created_at=timezone.make_aware(datetime.combine(created, datetime.min.time().replace(hour=11))))
+        # Fresh from the database: a sale's signal saves the whole client row,
+        # so a stale copy would write today's created_at back over the update.
+        return Client.objects.get(pk=c.pk)
+
+    def _sale(self, code, amount, on, client=None, emp=None, status=Sale.STATUS_APPROVED, **kw):
+        p = self.p[code]
+        return Sale.objects.create(client=client or self.old, employee=emp or self.rep, product=p.name,
+                                   product_ref=p, amount=D(amount), status=status, date=on, **kw)
+
+    def _live(self):
+        Campaign.objects.filter(pk=self.camp.pk).update(is_active=True)
+        self.camp.refresh_from_db()
+
+    def _row(self, b, emp):
+        return next(r for r in b["standings"] if r["employee"].pk == emp.pk)
+
+    # ── Seed ───────────────────────────────────────────────────────────────
+    def test_seed_adds_targets_forts_and_cob_part_2_once(self):
+        self.assertEqual(self.camp.targets.count(), 13)
+        self.assertEqual(self.camp.targets.filter(by_date__isnull=False).count(), 6)
+        cob = self.camp.products.get(product_ref__code="COB")
+        self.assertEqual((cob.later_points_per_unit, cob.later_months), (D("180"), 12))
+        _quiet("seed_jfm_campaign")
+        self.assertEqual(self.camp.targets.count(), 13)
+
+    # ── New accounts (section 8 / 13) ──────────────────────────────────────
+    def test_new_accounts(self):
+        kyc_only = self._client("KYC only", date(2027, 1, 10))
+        feb = self._client("First SIP in Feb", date(2027, 1, 20))
+        self._sale("SIP", "5000", date(2027, 2, 5), client=feb)
+        both = self._client("SIP and Health", date(2027, 1, 12))
+        self._sale("SIP", "5000", date(2027, 1, 15), client=both)
+        self._sale("HEALTH_INS", "20000", date(2027, 1, 20), client=both, policy_type="fresh")
+        self._sale("SIP", "5000", date(2027, 1, 18))                         # existing client's new SIP
+        dup = self._client("Same PAN again", date(2027, 1, 15), pan="abcde1234f")
+        self._sale("SIP", "5000", date(2027, 1, 16), client=dup)
+        waiting = self._client("Sale not approved", date(2027, 1, 22))
+        self._sale("SIP", "5000", date(2027, 1, 23), client=waiting, status=Sale.STATUS_PENDING)
+
+        active, pending = campaign_board.new_accounts(self.camp)
+        self.assertEqual({a["client"].pk for a in active}, {feb.pk, both.pk})
+        self.assertEqual({c.pk for c in pending}, {kyc_only.pk, waiting.pk})
+        jan = self._row(campaign_board.board(self.camp, date(2027, 1, 31)), self.rep)
+        self.assertEqual((jan["accounts"], jan["accounts_month"]), (D("2"), D("1")))  # Feb's not in January
+        feb_row = self._row(campaign_board.board(self.camp, date(2027, 2, 10)), self.rep)
+        self.assertEqual(feb_row["accounts_month"], D("1"))                          # counted in February
+
+    def test_25_active_in_january_wins_torna_for_accounts_only(self):
+        for i in range(25):
+            c = self._client(f"New {i}", date(2027, 1, 5))
+            self._sale("SIP", "1000", date(2027, 1, 6), client=c)
+        row = self._row(campaign_board.board(self.camp, date(2027, 2, 1)), self.rep)
+        forts = {(f["metric"], f["label"]): f["state"] for f in row["forts"]}
+        self.assertEqual(forts[("accounts", "तोरणा (Torna)")], "won")
+        self.assertEqual(forts[("sip", "तोरणा (Torna)")], "missed")            # ₹25,000 SIP by 31 Jan
+        self.assertEqual(forts[("accounts", "राजगड (Rajgad)")], "open")
+        b = campaign_board.board(self.camp, date(2027, 2, 1))
+        card = next(c for c in b["cards"] if c["metric"] == "accounts")
+        self.assertEqual(card["incentive"], "Incentive: to be announced")     # payout ₹0: no line pays it
+        self.assertEqual((card["goal"], card["month_goal"]), (D("150"), D("50")))  # 25 × 2 people (× 3 months)
+
+    # ── SIP ranks and forts ────────────────────────────────────────────────
+    def test_sip_rank_and_torna(self):
+        self._sale("SIP", "250000", date(2027, 1, 20))
+        row = self._row(campaign_board.board(self.camp, date(2027, 1, 25)), self.rep)
+        self.assertEqual((row["rank"], row["sip_points"]), ("शिलेदार (Shiledar)", D("15000")))
+        self.assertEqual((row["to_next"], row["next_rank"]), (D("50001"), "जुमलेदार (Jumledar)"))
+        torna = next(f for f in row["forts"] if f["metric"] == "sip" and f["by_date"] == date(2027, 1, 31))
+        self.assertEqual(torna["state"], "won")
+
+    # ── Traction cards ─────────────────────────────────────────────────────
+    def test_traction_cards(self):
+        self._sale("HEALTH_INS", "400000", date(2027, 1, 10), policy_type="fresh")
+        self._sale("HEALTH_INS", "100000", date(2027, 1, 11), policy_type="port")            # Port: not fresh
+        self._sale("HEALTH_INS", "200000", date(2027, 1, 12), policy_type="fresh", policy_years=2)  # one year counts
+        self._sale("HEALTH_INS", "90000", date(2027, 1, 13), policy_type="fresh", emp=self.admin)   # team = everyone
+        self._sale("LIFE_INS", "100000", date(2027, 1, 14))
+        self._sale("COB", "1600000", date(2027, 1, 15))
+        CampaignTarget.objects.filter(campaign=self.camp, metric="live_sip").update(actual_value=D("17658771"))
+        cards = {c["metric"]: c for c in campaign_board.board(self.camp, date(2027, 1, 20))["cards"]}
+        h = cards["health"]
+        self.assertEqual((h["month_achieved"], h["month_goal"], h["goal"]), (D("590000"), D("600000"), D("1800000")))
+        self.assertEqual(h["incentive"], "Incentive: to be announced")
+        self.assertEqual((cards["life"]["achieved"], cards["life"]["goal"]), (D("100000"), D("2400000")))
+        self.assertEqual(cards["sip"]["goal"], D("2000000"))                 # ₹10L × 2 people
+        self.assertEqual((cards["cob"]["achieved"], cards["cob"]["goal"]), (D("1600000"), None))
+        self.assertAlmostEqual(float(cards["live_sip"]["pct"]), 33.33, places=1)  # ₹10L of the ₹30L climb
+        self.assertEqual(cards["aum"]["achieved"], None)
+
+    # ── COB part 2 ─────────────────────────────────────────────────────────
+    def test_cob_part_2_is_listed_a_year_on(self):
+        self._live()
+        sale = self._sale("COB", "1600000", date(2027, 2, 10))
+        self.assertEqual(sale.points, D("1440"))                              # Part 1, February
+        self._sale("COB", "1000000", date(2027, 3, 1))
+        later = campaign_board.board(self.camp, date(2027, 3, 5))["later"]
+        self.assertEqual([(r["due"], r["points"]) for r in later],
+                         [(date(2028, 2, 10), D("2880.00")), (date(2028, 3, 1), D("1800.00"))])
+        self.assertEqual(self._row(campaign_board.board(self.camp, date(2027, 3, 5)), self.rep)["cob_later"], D("4680"))
+
+    # ── Who sees the board ─────────────────────────────────────────────────
+    def test_a_draft_board_is_the_admins_alone(self):
+        self._sale("SIP", "250000", date(2027, 1, 20))
+        url = reverse("clients:campaign_board")
+        with _today(date(2027, 1, 25)):
+            self.client.force_login(self.rep.user)
+            for q in ("", f"?id={self.camp.id}"):
+                html = self.client.get(url + q).content.decode()
+                self.assertIn("No campaign is running", html)
+                self.assertNotIn("JFM 2027", html)
+            self.client.force_login(self.admin.user)
+            html = self.client.get(url + f"?id={self.camp.id}").content.decode()
+        self.assertIn("DRAFT – NOT LIVE", html)
+        self.assertIn("JFM 2027", html)
+
+    def test_live_board_shows_everyone_everything(self):
+        self._live()
+        self._sale("SIP", "250000", date(2027, 1, 20), emp=self.rep2)
+        self.client.force_login(self.rep.user)
+        with _today(date(2027, 1, 25)):
+            r = self.client.get(reverse("clients:campaign_board"))
+            self.assertContains(r, "Sneha")
+            self.assertContains(r, "2,50,000")
+            self.assertContains(r, "शिलेदार")
+            self.assertContains(self.client.get(reverse("clients:campaign_board") + "?tab=accounts"), "Pending")
+            with _dash_day(date(2027, 1, 25)):
+                dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()
+        self.assertIn("Leaderboard", dash)
+        self.assertIn("SIP sold", dash)
+
+    def test_dashboard_card_waits_for_the_switch(self):
+        self.client.force_login(self.rep.user)
+        with _today(date(2027, 1, 25)), _dash_day(date(2027, 1, 25)):
+            dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()
+        self.assertNotIn("mc-card", dash)
+        self.assertNotIn("JFM 2027", dash)
+
+    # ── Editing targets ────────────────────────────────────────────────────
+    def test_targets_edit_freely_in_draft_and_need_confirming_live(self):
+        t = CampaignTarget.objects.get(campaign=self.camp, metric="aum")
+        url = reverse("clients:campaign_target_save", args=[self.camp.id])
+        data = {"target_id": t.id, "metric": "aum", "label": "AUM", "per": "team", "period": "campaign",
+                "value": "500000000"}
+        self.client.force_login(self.rep.user)
+        self.client.post(url, data)
+        t.refresh_from_db()
+        self.assertIsNone(t.value)                                            # an employee can't
+        self.client.force_login(self.admin.user)
+        self.client.post(url, data)
+        t.refresh_from_db()
+        self.assertEqual(t.value, D("500000000"))
+        self._live()
+        self.client.post(url, {**data, "value": "600000000"})
+        t.refresh_from_db()
+        self.assertEqual(t.value, D("500000000"))                             # live: not without Confirm
+        self.client.post(url, {**data, "value": "600000000", "confirm_live": "yes"})
+        t.refresh_from_db()
+        self.assertEqual(t.value, D("600000000"))
+        log = AuditLog.objects.filter(summary__contains="target saved").latest("created_at")
+        self.assertEqual((log.details["before"]["value"], log.details["after"]["value"]), ("500000000.00", "600000000"))
+        self.client.post(url, {"target_id": t.id, "delete": "1", "confirm_live": "yes"})
+        self.assertFalse(CampaignTarget.objects.filter(pk=t.pk).exists())
+
+    # ── The calculators ────────────────────────────────────────────────────
+    def test_employee_calculator_quotes_the_live_campaign(self):
+        self._live()
+        self._sale("SIP", "250000", date(2027, 1, 20))
+        self.client.force_login(self.rep.user)
+        with _today(date(2027, 1, 25)):
+            r = self.client.get(reverse("clients:incentive_calculator"),
+                                {"rule_0": self.sip_rule.id, "amount_0": "50000"})
+        line = next(l for l in r.context["lines"] if l["rule"].pk == self.sip_rule.pk)
+        self.assertEqual((line["campaign"], line["added"]), ("JFM 2027", D("3000")))  # ₹3L at 6% − ₹2.5L at 6%
+        self.assertContains(r, "शिलेदार")
+
+    def test_try_a_sale_under_the_campaign(self):
+        self.client.force_login(self.admin.user)
+        url = reverse("clients:incentive_structure")
+        r = self.client.get(url, {"rule": self.sip_rule.id, "amount": "100000", "prior_volume": "500000",
+                                  "campaign": self.camp.id})
+        self.assertEqual(r.context["trial"]["result"]["total"], D("7000"))     # ₹6L at 7% − ₹5L at 7%
+        r = self.client.get(url, {"rule": self.cob_rule.id, "amount": "1600000", "campaign": self.camp.id})
+        self.assertEqual(r.context["trial"]["result"]["total"], D("1440"))
+        self.assertIn("2,880", r.context["trial"]["result"]["basis"])
+        r = self.client.get(url, {"rule": self.sip_rule.id, "amount": "100000"})
+        self.assertEqual(r.context["trial"]["result"]["total"], D("100"))      # regular rules still there

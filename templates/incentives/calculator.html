@@ -147,7 +147,9 @@
         <td class="text-end">{% if l.assumed %}₹{{ l.assumed|inr }}{% else %}—{% endif %}</td>
         <td class="text-end"><strong>₹{{ l.added|inr }}</strong></td>
         <td style="font-size:.86rem;">
-          {% if l.rule.slab_mode == 'rate' %}
+          {% if l.campaign %}
+            ₹{{ l.final_volume|inr }} in the campaign{% if l.rank %} → <strong>{{ l.rank }}</strong>{% endif %}.
+          {% elif l.rule.slab_mode == 'rate' %}
             ₹{{ l.final_volume|inr }} this month → the <strong>{{ l.per_lakh|inr }} points per ₹1,00,000</strong> step.
             {% if l.port_assumed %}
               <div class="text-muted">Of that, ₹{{ l.port_assumed|inr }} is Port —
@@ -161,7 +163,7 @@
               ₹{{ l.next.gap|inr }} more reaches ₹{{ l.next.slab.threshold|inr }} — worth about
               <strong>₹{{ l.next.worth|inr }}</strong>.
             </div>
-          {% else %}
+          {% elif not l.campaign or l.top %}
             <div class="text-muted mt-1">Top band reached.</div>
           {% endif %}
         </td>

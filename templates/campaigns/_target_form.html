@@ -1,0 +1,36 @@
+{% comment %}
+  One CampaignTarget as an inline form (t=None: the blank "add" row). Posts to
+  campaign_target_save, which needs the Confirm tick while the campaign is live.
+{% endcomment %}
+<form method="post" action="{% url 'clients:campaign_target_save' camp.id %}" class="cp-tform{% if not t %} cp-tform-new{% endif %}">
+  {% csrf_token %}
+  {% if t %}<input type="hidden" name="target_id" value="{{ t.id }}">{% endif %}
+  <label>Number
+    <select name="metric" class="form-select form-select-sm">
+      {% for k, v in target_form.fields.metric.choices %}{% if k %}<option value="{{ k }}"{% if t.metric == k %} selected{% endif %}>{{ v }}</option>{% endif %}{% endfor %}
+    </select>
+  </label>
+  <label>Label<input name="label" class="form-control form-control-sm" value="{{ t.label|default:'' }}" placeholder="optional"></label>
+  <label>Target<input name="value" type="number" step="0.01" class="form-control form-control-sm" value="{{ t.value|default_if_none:'' }}" placeholder="none yet"></label>
+  <label>For
+    <select name="per" class="form-select form-select-sm">
+      <option value="employee"{% if t.per == "employee" %} selected{% endif %}>Each employee</option>
+      <option value="team"{% if t.per == "team" %} selected{% endif %}>Team</option>
+    </select>
+  </label>
+  <label>Over
+    <select name="period" class="form-select form-select-sm">
+      <option value="campaign"{% if t.period == "campaign" %} selected{% endif %}>Whole campaign</option>
+      <option value="month"{% if t.period == "month" %} selected{% endif %}>Each month</option>
+    </select>
+  </label>
+  <label>By date<input name="by_date" type="date" class="form-control form-control-sm" value="{{ t.by_date|date:'Y-m-d' }}"></label>
+  <label>Start figure<input name="base_value" type="number" step="0.01" class="form-control form-control-sm" value="{{ t.base_value|default_if_none:'' }}"></label>
+  <label>Actual<input name="actual_value" type="number" step="0.01" class="form-control form-control-sm" value="{{ t.actual_value|default_if_none:'' }}"></label>
+  <label>As of<input name="actual_on" type="date" class="form-control form-control-sm" value="{{ t.actual_on|date:'Y-m-d' }}"></label>
+  {% if camp.is_active %}<label class="cp-tconfirm"><input type="checkbox" name="confirm_live" value="yes" required> Confirm (live)</label>{% endif %}
+  <span class="cp-tbtns">
+    <button class="ki-btn ki-btn-primary ki-btn-sm">{% if t %}<i class="bi bi-check-lg"></i> Save{% else %}<i class="bi bi-plus-lg"></i> Add{% endif %}</button>
+    {% if t %}<button class="ki-btn ki-btn-sm cp-tdel" name="delete" value="1" formnovalidate aria-label="Remove this target" title="Remove"><i class="bi bi-trash"></i></button>{% endif %}
+  </span>
+</form>
