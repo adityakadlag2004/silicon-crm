@@ -22,6 +22,13 @@ the line pays; a product without one — Health and Life in JFM — keeps its
 regular incentive unchanged, and the board shows the points those sales
 actually carry. The Life FY prize is paid after the year closes and is not a
 sale's points, so it is not in the figure.
+
+**Slabs: each product shows the slab it has reached** (owner's call
+2026-12-31, display only). SIP reads the campaign's own ranks; a product the
+campaign leaves on its regular incentive reads that rule's own slabs, exactly
+as they are — Health's monthly bands on this month's Fresh volume, Life's
+April–March rungs (with the prize that rung stands at, paid after March). COB
+has no slabs anywhere, so it shows none.
 """
 from collections import defaultdict
 from datetime import date
@@ -33,6 +40,7 @@ from ..models import CampaignTarget, Client, Employee, IncentiveRule, Sale
 from ..models.sales import _ANNUAL_SLICE
 from ..templatetags.custom_filters import inr
 from . import campaigns as campaign_svc
+from . import incentives
 from .tasks import _add_months
 
 ZERO = Decimal("0")
@@ -128,7 +136,10 @@ def board(camp, today):
     for m in SALES_METRICS:
         daily[m], carried[m] = _sales_daily(camp, m)
     # Products the regular incentive still pays while the campaign runs.
-    ruled = set(IncentiveRule.objects.filter(active=True).values_list("product_ref__code", flat=True))
+    rules = {r.product_ref.code: r for r in IncentiveRule.objects.filter(active=True, product_ref__isnull=False)
+             .select_related("product_ref").prefetch_related("slabs")}
+    ruled = set(rules)
+    standing = _regular_standing(rules, lines, month)
     active, pending = new_accounts(camp)
     acc = defaultdict(list)
     for a in active:
@@ -183,14 +194,15 @@ def board(camp, today):
         cob_total = _upto(mine("cob"), camp.end_date)
         # A campaign line shows what it pays; a product without one shows the
         # points its sales carry under the regular incentive.
+        totals = {m: _upto(mine(m), camp.end_date) for m in SALES_METRICS}
         points = {}
         for m in SALES_METRICS:
             cp = lines.get(CampaignTarget.PRODUCT_CODES[m])
-            points[m] = (campaign_svc.campaign_value(cp, _upto(mine(m), camp.end_date)) if cp
-                         else carried[m].get(emp.pk, ZERO))
+            points[m] = campaign_svc.campaign_value(cp, totals[m]) if cp else carried[m].get(emp.pk, ZERO)
         row = {
             "employee": emp,
-            "points": [{"key": m, "label": POINT_LABELS[m], "value": points[m]} for m in SALES_METRICS],
+            "points": [{"key": m, "label": POINT_LABELS[m], "value": points[m],
+                        "slab": _slab_of(m, emp.pk, lines, standing, totals[m])} for m in SALES_METRICS],
             "points_total": sum(points.values(), ZERO),
             "sip": sip_total,
             "sip_points": points["sip"],
@@ -229,6 +241,59 @@ def board(camp, today):
                     for k in ("points_total", "sip", "cob", "accounts")},
         "points_total": sum((r["points_total"] for r in standings), ZERO),
         "point_labels": [POINT_LABELS[m] for m in SALES_METRICS],
+    }
+
+
+def _regular_standing(rules, lines, month):
+    """{metric: (rule, {employee_id: volume}, period start, period end)} for the
+    products the campaign leaves on a regular rule that has slabs — one grouped
+    query each, over that rule's own period (the month for Health's bands, the
+    April–March year for Life's rungs). The volume is the rule's own: Health
+    counts Fresh only, a year of a multiyear premium at a time."""
+    out = {}
+    for metric in SALES_METRICS:
+        code = CampaignTarget.PRODUCT_CODES[metric]
+        rule = rules.get(code)
+        if code in lines or rule is None or not rule.slabs.all():
+            continue
+        start, end = incentives.period_bounds(rule, month)
+        qs = Sale.objects.filter(incentives.rule_sales_q(rule), status=Sale.STATUS_APPROVED,
+                                 date__range=[start, end])
+        volume = Sum("amount")
+        if metric == "health":
+            qs, volume = qs.exclude(policy_type=Sale.POLICY_TYPE_PORT), Sum(_ANNUAL_SLICE)
+        out[metric] = (rule, dict(qs.order_by().values_list("employee_id").annotate(v=volume)), start, end)
+    return out
+
+
+def _slab_of(metric, emp_id, lines, standing, total):
+    """The slab one person has reached on one product, or None if it has no
+    slabs: the campaign's rank for a campaign line, else the regular rule's."""
+    cp = lines.get(CampaignTarget.PRODUCT_CODES[metric])
+    if cp is not None:
+        if cp.benefit_type == cp.BENEFIT_UNIT or not cp.slabs.all():
+            return None
+        prog = campaign_svc._slab_progress(cp, total)
+        current = next((s for s in prog["slabs"] if s["current"]), None)
+        nxt = next((s for s in prog["slabs"] if s["from"] == prog["next_threshold"]), None)
+        return {"name": current["label"] if current else "", "next": nxt["label"] if nxt else "",
+                "gap": prog["amount_to_next"] if nxt else None, "period": "campaign"}
+    if metric not in standing:
+        return None
+    rule, volumes, start, end = standing[metric]
+    vol = volumes.get(emp_id) or ZERO
+    slabs = incentives._slabs(rule)
+    reached = [s for s in slabs if vol >= s.threshold]
+    nxt = next((s for s in slabs if s.threshold > vol), None)
+    fy = rule.slab_period == rule.PERIOD_FY
+    return {
+        "name": (reached[-1].label or f"₹{inr(reached[-1].threshold)}+") if reached else "",
+        "next": (nxt.label or f"₹{inr(nxt.threshold)}") if nxt else "",
+        "gap": nxt.threshold - vol if nxt else None,
+        "volume": vol,
+        "period": f"FY {start:%Y}–{end:%y}" if fy else f"{start:%b}",
+        # A bonus ladder's rung stands at a prize, paid once the year closes.
+        "prize": incentives.bonus_released_for(rule, vol) if rule.slab_mode == rule.MODE_BONUS else None,
     }
 
 

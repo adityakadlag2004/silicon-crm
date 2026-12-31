@@ -565,3 +565,5 @@ a.sip-tile:hover { border-color: var(--ki-primary); box-shadow: var(--ki-shadow)
 .cb-fort-won { background:#DCFCE7; color:#166534; }
 .cb-fort-open { background:#E0E7FF; color:#3730A3; }
 .cb-fort-missed { background:#F1F5F9; color:#64748B; text-decoration:line-through; }
+.cb-slab { font-size:.76rem; line-height:1.25; margin-top:.15rem; }
+.cb-slab-name { font-weight:700; color:var(--ki-primary); }

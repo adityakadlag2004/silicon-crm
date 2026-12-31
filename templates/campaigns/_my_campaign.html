@@ -1,8 +1,9 @@
 {% load custom_filters %}
 {% comment %}
   The employee dashboard's row of the running campaign's board
-  (services/campaign_board.board): their own targets this month and for the
-  whole campaign, the team targets they feed, their SIP rank and their forts.
+  (services/campaign_board.board): their points and the slab reached on each
+  product, their own targets this month and for the whole campaign, the team
+  targets they feed, and their forts.
 {% endcomment %}
 <div class="ki-card mb-3 mc-card">
   <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
@@ -16,15 +17,16 @@
   {% if me %}
   <div class="mc-points mt-2">
     <span class="mc-points-num">{{ me.points_total|inr }}</span> <span class="mc-points-lbl">points in the campaign</span>
-    <span class="text-muted" style="font-size:.8rem;">{% for p in me.points %}{{ p.label }} {{ p.value|inr }}{% if not forloop.last %} · {% endif %}{% endfor %}</span>
   </div>
-  {% if me.rank %}
-  <div class="mc-rank mt-2">
-    <span class="mc-rank-name">{{ me.rank }}</span>
-    <span>₹{{ me.sip|inr }} SIP · {{ me.sip_points|inr }} pts</span>
-    {% if me.next_rank %}<span class="text-muted">₹{{ me.to_next|inr }} more → {{ me.next_rank }}</span>{% else %}<span class="text-muted">Top rank</span>{% endif %}
+  <div class="mc-grid mt-2">
+    {% for p in me.points %}
+    <div class="mc-item">
+      <div class="mc-label">{{ p.label }}</div>
+      <div class="mc-num">{{ p.value|inr }} <span>pts</span></div>
+      {% include "campaigns/_slab.html" with s=p.slab %}
+    </div>
+    {% endfor %}
   </div>
-  {% endif %}
 
   <div class="mc-grid mt-2">
     {% for m in me.mine %}
@@ -56,8 +58,6 @@
 .mc-points { display:flex; flex-wrap:wrap; gap:.2rem .6rem; align-items:baseline; }
 .mc-points-num { font-size:1.5rem; font-weight:800; color:#15803D; }
 .mc-points-lbl { font-size:.85rem; font-weight:600; }
-.mc-rank { display:flex; flex-wrap:wrap; gap:.3rem .9rem; align-items:baseline; font-size:.9rem; }
-.mc-rank-name { font-size:1.05rem; font-weight:800; color:var(--ki-primary); }
 .mc-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:.6rem; }
 .mc-item { background:var(--ki-body); border-radius:10px; padding:.55rem .7rem; }
 .mc-label { font-size:.74rem; font-weight:700; text-transform:uppercase; letter-spacing:.02em; color:var(--ki-text-secondary); }

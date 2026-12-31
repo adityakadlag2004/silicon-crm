@@ -177,6 +177,48 @@ class BoardTests(TestCase):
         self.assertIn("points in the campaign", dash)
         self.assertIn("20,190", dash)
 
+    def test_each_product_shows_the_slab_it_has_reached(self):
+        """Display only: SIP reads the campaign's rank, Health and Life their
+        regular rule's own slabs exactly as they are, COB has none."""
+        from clients.models import IncentiveSlab
+        health = IncentiveRule.objects.get(product="Health Insurance")
+        health.slab_mode, health.slab_period = "rate", "month"
+        health.save()
+        for t, pay in ((0, "1.50"), (25000, "2.00"), (50000, "2.25"), (100000, "2.75")):
+            IncentiveSlab.objects.create(rule=health, threshold=D(t), payout=D(pay), label=f"{pay}% band")
+        life = IncentiveRule.objects.get(product="Life Insurance")
+        life.slab_period = "fy"
+        life.save()
+        for t, pay in ((300000, "3000"), (600000, "5000")):
+            IncentiveSlab.objects.create(rule=life, threshold=D(t), payout=D(pay), label=f"₹{t:,} FY")
+        self._live()
+        self._sale("SIP", "250000", date(2027, 1, 10))
+        self._sale("COB", "1600000", date(2027, 1, 11))
+        self._sale("HEALTH_INS", "60000", date(2027, 1, 12), policy_type="fresh")
+        self._sale("HEALTH_INS", "90000", date(2026, 12, 20), policy_type="fresh")   # December's band, not January's
+        self._sale("LIFE_INS", "200000", date(2026, 11, 5))                          # same April–March year: counts
+        self._sale("LIFE_INS", "150000", date(2027, 1, 13))
+        row = self._row(campaign_board.board(self.camp, date(2027, 1, 20)), self.rep)
+        slabs = {p["key"]: p["slab"] for p in row["points"]}
+        self.assertEqual((slabs["sip"]["name"], slabs["sip"]["next"], slabs["sip"]["gap"]),
+                         ("शिलेदार (Shiledar)", "जुमलेदार (Jumledar)", D("50001")))
+        self.assertIsNone(slabs["cob"])
+        self.assertEqual((slabs["health"]["name"], slabs["health"]["period"], slabs["health"]["next"],
+                          slabs["health"]["gap"]), ("2.25% band", "Jan", "2.75% band", D("40000")))
+        self.assertEqual((slabs["life"]["name"], slabs["life"]["prize"], slabs["life"]["next"],
+                          slabs["life"]["gap"], slabs["life"]["period"]),
+                         ("₹300,000 FY", D("3000"), "₹600,000 FY", D("250000"), "FY 2026–27"))
+        self.client.force_login(self.rep2.user)
+        with _today(date(2027, 1, 20)):
+            html = self.client.get(reverse("clients:campaign_board")).content.decode()
+        for text in ("शिलेदार (Shiledar)", "2.25% band", "₹300,000 FY", "paid after March"):
+            self.assertIn(text, html)
+        self.client.force_login(self.rep.user)
+        with _today(date(2027, 1, 20)), _dash_day(date(2027, 1, 20)):
+            dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()
+        self.assertIn("2.25% band", dash)
+        self.assertIn("₹300,000 FY", dash)
+
     # ── COB part 2 ─────────────────────────────────────────────────────────
     def test_cob_part_2_is_listed_a_year_on(self):
         self._live()

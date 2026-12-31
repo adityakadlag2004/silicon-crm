@@ -52,7 +52,8 @@
 {% if tab == "points" %}
 <p class="text-muted" style="font-size:.85rem;">
   Everything earned on sales dated in the campaign. SIP and COB at the campaign's rates; Health and Life
-  keep their regular incentive, unchanged, and show the points those sales carry.
+  keep their regular incentive, unchanged, and show the points those sales carry. Under each figure is the
+  slab reached on that product: SIP's campaign rank, Health's band this month, Life's April–March rung.
 </p>
 <div class="ki-table-scroll">
   <table class="ki-table">
@@ -62,7 +63,7 @@
       <tr>
         <td>{{ forloop.counter }}</td>
         <td><strong>{{ r.employee }}</strong></td>
-        {% for p in r.points %}<td class="text-end">{{ p.value|inr }}</td>{% endfor %}
+        {% for p in r.points %}<td class="text-end">{{ p.value|inr }}{% include "campaigns/_slab.html" with s=p.slab %}</td>{% endfor %}
         <td class="text-end"><strong>{{ r.points_total|inr }}</strong></td>
       </tr>
     {% endfor %}

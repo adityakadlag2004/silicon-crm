@@ -738,6 +738,14 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   shows what the line pays; one without shows the points its sales actually
   carry under the regular rule. The Life FY prize (paid after the year closes)
   and multiyear accrual years are not sale points and are not in the figure.
+- **Every product shows the slab it has reached** (owner's call 2026-12-31,
+  display only — nothing about pay moves). SIP reads the campaign's own ranks;
+  a product left on its regular rule reads **that rule's own slabs, exactly as
+  they are** (`campaign_board._regular_standing` / `_slab_of`): Health's
+  monthly bands on this month's Fresh volume, Life's April–March rungs with the
+  prize the rung stands at (paid after March). Each is measured over the rule's
+  own period, not the campaign window — the same volume the rule prices on. COB
+  has no slabs anywhere, so it shows none. One grouped query per rule.
 - **A row with `by_date` is a checkpoint (a fort)**: recognition only, won when
   the total from the window's start to that date meets the value; SIP and
   accounts forts are separate rows, so each is won separately.
