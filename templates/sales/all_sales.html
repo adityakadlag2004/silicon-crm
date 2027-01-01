@@ -51,17 +51,27 @@
         <option value="rejected" {% if request.GET.status == "rejected" %}selected{% endif %}>Rejected</option>
       </select>
     </div>
-    {% if not is_employee %}
+    {% if employee_options %}
     <div>
       <label class="form-label">Employee</label>
-      <input type="text" name="employee" class="form-control" placeholder="Username" value="{{ request.GET.employee }}">
+      <select name="employee" class="form-select" aria-label="Employee">
+        <option value="">All</option>
+        {% for e in employee_options %}
+        <option value="{{ e.user.username }}" {% if request.GET.employee|lower == e.user.username|lower %}selected{% endif %}>{{ e.full_name }}{% if not e.active %} (left){% endif %}</option>
+        {% endfor %}
+      </select>
     </div>
     {% endif %}
+    <div><label class="form-label">Month</label><input type="month" name="month" class="form-control" aria-label="Month"></div>
     <div><label class="form-label">Start Date</label><input type="date" name="start_date" class="form-control" value="{{ start_date|date:'Y-m-d' }}" aria-label="Start Date"></div>
     <div><label class="form-label">End Date</label><input type="date" name="end_date" class="form-control" value="{{ end_date|date:'Y-m-d' }}" aria-label="End Date"></div>
     <div class="sales-filter-actions">
       <button type="submit" class="ki-btn ki-btn-primary ki-btn-sm"><i class="bi bi-search"></i> Search</button>
       <a href="{% url 'clients:all_sales' %}" class="ki-btn ki-btn-secondary ki-btn-sm"><i class="bi bi-arrow-counterclockwise"></i> Reset</a>
+      <button type="submit" name="export" value="xlsx" class="ki-btn ki-btn-secondary ki-btn-sm"
+              title="Every sale these filters select, all pages, with totals by employee and product">
+        <i class="bi bi-file-earmark-excel"></i> Export Excel
+      </button>
       {% if default_range %}
       <span class="text-muted align-self-center" style="font-size:.82rem;">
         <i class="bi bi-calendar-check"></i> Showing this month to date ({{ start_date|date:'j M' }} – {{ end_date|date:'j M Y' }}). Change the dates to widen.

@@ -305,6 +305,26 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   profit + harvested to date. That is the whole reason the history is kept.
 - Not on the app. `clients.test.test_tax_harvest` pins it.
 
+## All Sales → Export Excel
+
+- The **Export Excel** button on `/clients/sales/all/` submits the page's own
+  filters with `export=xlsx`, so the file is exactly the list — **every row, not
+  the 50 on screen** — and the same scope: an employee exports their own sales.
+  `services/sales_export.workbook` builds it in one query (write-only openpyxl,
+  streamed: ~1.5 s for 6,000 rows) and every export is a `sales.exported`
+  AuditLog row.
+- Sheets: **Summary** (period, filters, counts/₹/points per status, how to read
+  the figures), **Sales** (one row per sale, every field; row 2 is
+  `SUBTOTAL`, so it re-adds for whatever Excel's filter shows), **By employee**,
+  **By product** and **Employee x Product** (approved ₹), counted from the same
+  rows so no sheet can disagree with another.
+- Sub-products roll up to the main product; the exact plan is its own column.
+  The firm's locked margin % is a column **for admins only**.
+- The filter bar gained a **Month** picker (that whole month, wins over the two
+  dates) and an **Employee** dropdown (people who left listed last). The employee
+  match is exact now — free text `icontains` made "raj" bring in "rajesh".
+- `clients.test.test_sales_export` pins it.
+
 ## Renewal filing checklist
 
 - `Renewal.policy_doc_submitted` (migration 0125) is one tick: "Renewal policy
@@ -1647,7 +1667,7 @@ Production is a 1-vCPU / 1 GB droplet, so every fixed per-request cost counts.
    - Before a migration that rewrites or drops data, run
      `scripts/backup_db.sh` first; it dumps and mirrors to Drive in seconds.
 4. **If CRONJOBS changed:** rebuild the django-crontab lines from settings, keeping
-   the hand-added ones (the nightly `backup_db.sh`):
+   the hand-added ones (the nightly `backup_db.sh`, `0 21 * * *` = 02:30 IST):
    `crontab -l > ~/crontab.bak && crontab -l | grep -v "# django-cronjobs for config" | crontab - && venv/bin/python manage.py crontab add`
    then `venv/bin/python manage.py crontab show` should list every CRONJOBS entry.
    **Never `crontab remove` after a job was deleted from CRONJOBS**: django-crontab

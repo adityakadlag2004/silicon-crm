@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.http import HttpResponseForbidden, JsonResponse
+from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.utils import timezone
 from django.db.models import Count, Q, Sum
 from django.urls import reverse
@@ -18,11 +18,12 @@ from django.core.paginator import Paginator
 from django.views.decorators.http import require_POST
 
 from .. import permissions
-from ..models import (BonusPayout, Client, Sale, Employee, IncentiveRule,
+from ..models import (AuditLog, BonusPayout, Client, Sale, Employee, IncentiveRule,
                       IncentiveSlab, Product)
 from ..forms import AdminSaleForm, EditSaleForm
 from ..services import incentives as incentives_service
 from ..services import sales as sales_service
+from ..services import sales_export
 from ..templatetags.custom_filters import inr
 from .helpers import get_manager_access, parse_date_param, success_with_drive_link, name_words_q
 
@@ -205,6 +206,14 @@ def all_sales(request):
     end_date = parse_date_param(request.GET.get("end_date"))
     q = (request.GET.get("q") or "").strip()
     focus = (request.GET.get("focus") or "").strip()
+    # A month picked is that whole month, and wins over the two dates.
+    try:
+        picked = date.fromisoformat((request.GET.get("month") or "") + "-01")
+    except ValueError:
+        picked = None
+    if picked:
+        start_date = picked
+        end_date = picked.replace(day=monthrange(picked.year, picked.month)[1])
 
     # Nothing asked for → this month to date. The page used to default to
     # today's sales, so it opened blank on any day nobody had booked yet.
@@ -238,7 +247,8 @@ def all_sales(request):
         except Exception:
             sales_qs = sales_qs.filter(client__name__icontains=client)
     if employee:
-        sales_qs = sales_qs.filter(employee__user__username__icontains=employee)
+        # Picked from a list now, so exact: "raj" must not also bring in "rajesh".
+        sales_qs = sales_qs.filter(employee__user__username__iexact=employee)
     if policy_type in [Sale.POLICY_TYPE_FRESH, Sale.POLICY_TYPE_PORT]:
         sales_qs = sales_qs.filter(policy_type=policy_type)
     if status in [Sale.STATUS_PENDING, Sale.STATUS_APPROVED, Sale.STATUS_REJECTED]:
@@ -262,6 +272,13 @@ def all_sales(request):
             ids = sales_service.emi_due_sale_ids(today_, employee=scope)
             focus_label = "EMI instalments due this month"
         sales_qs = sales_qs.filter(pk__in=ids)
+
+    if request.GET.get("export") == "xlsx":
+        return _export_sales(request, sales_qs, start_date, end_date, own_only, [
+            ("Product", product), ("Employee", employee),
+            ("Status", status and status.title()), ("Policy type", policy_type and policy_type.title()),
+            ("Client", client), ("Search", q), ("Focus", focus_label),
+        ])
 
     paginator = Paginator(sales_qs, 50)
     page_number = request.GET.get("page")
@@ -319,8 +336,39 @@ def all_sales(request):
         "q": q,
         "status": status,
         "product_options": Product.objects.filter(parent__isnull=True, domain__in=[Product.DOMAIN_SALE, Product.DOMAIN_BOTH]).order_by("display_order", "name"),
+        # People who left keep their old months, so they stay pickable (listed last).
+        "employee_options": [] if own_only else Employee.objects.select_related("user").order_by(
+            "-active", "user__first_name", "user__username"),
     }
     return render(request, "sales/all_sales.html", context)
+
+
+def _export_sales(request, sales_qs, start_date, end_date, own_only, filters):
+    """The filtered list as a workbook — every row, not one page. Same scope as
+    the page: an employee exports their own sales."""
+    fmt = "%d %b %Y"
+    if start_date and end_date:
+        period = f"{start_date:{fmt}} – {end_date:{fmt}}"
+    elif start_date or end_date:
+        period = f"from {start_date:{fmt}}" if start_date else f"until {end_date:{fmt}}"
+    else:
+        period = "All dates"
+    filters = [(k, v) for k, v in filters if v]
+    if own_only:
+        filters.append(("Scope", "Own sales only"))
+    data, count = sales_export.workbook(
+        sales_qs, period=period, filters=filters, user=request.user,
+        with_margin=permissions.is_admin(request.user),
+    )
+    AuditLog.objects.create(
+        action="sales.exported", actor=request.user, target_model="Sale",
+        summary=f"Exported {count} sale(s), {period}"[:255],
+        details={"period": period, "filters": dict(filters), "rows": count},
+    )
+    name = "sales_" + "_to_".join(d.isoformat() for d in (start_date, end_date) if d) if (start_date or end_date) else "sales_all"
+    resp = HttpResponse(data, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    resp["Content-Disposition"] = f'attachment; filename="{name}.xlsx"'
+    return resp
 
 
 @login_required

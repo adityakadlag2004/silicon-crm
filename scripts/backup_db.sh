@@ -11,7 +11,8 @@
 #   sudo mkdir -p /var/backups/silicon
 #   sudo chown ubuntu:ubuntu /var/backups/silicon
 #   crontab -e
-#   # Add: 30 2 * * * /home/ubuntu/silicon-crm/scripts/backup_db.sh >> /var/log/silicon-backup.log 2>&1
+#   # Add (the server's cron runs on UTC: 21:00 UTC = 02:30 IST):
+#   0 21 * * * /home/ubuntu/silicon-crm/scripts/backup_db.sh >> /var/log/silicon-backup.log 2>&1
 
 set -euo pipefail
 
@@ -35,7 +36,8 @@ fi
 : "${DB_USER:?DB_USER not set}"
 
 mkdir -p "$BACKUP_DIR"
-TIMESTAMP="$(date +%Y-%m-%d)"
+# Named by the India date: at 02:30 IST the server (UTC) still reads yesterday.
+TIMESTAMP="$(TZ=Asia/Kolkata date +%Y-%m-%d)"
 OUTFILE="$BACKUP_DIR/silicon-${TIMESTAMP}.sql.gz"
 TMPFILE="$OUTFILE.tmp"
 
