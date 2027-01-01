@@ -1465,11 +1465,16 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
 
 ## Dates are Asia/Kolkata (`timezone.localdate()`, never `now().date()`)
 
-- **The server's cron runs on UTC** (`timedatectl`: Etc/UTC). A CRONJOBS time is
-  a UTC time: the older entries' comments say "8:45 AM" but they fire at 08:45
-  UTC = 14:15 IST (found 2027-01-01, not yet changed — moving them changes when
-  every reminder rings, so it is the owner's call). New entries are written in
-  UTC with the IST time in the comment (`campaign_nudges`: 03:50 UTC = 09:20 IST).
+- **The server's cron runs on UTC** (`timedatectl`: Etc/UTC), so a CRONJOBS time
+  is a UTC time: write it in UTC with the IST time in the comment (`campaign_nudges`:
+  03:50 UTC = 09:20 IST). Every other time in this file is IST. Until 2027-01-01
+  the older entries were written as IST numbers and fired 5h30 late — the
+  "8:45 AM" renewal reminders at 14:15 IST, birthday tasks due 10:00 created
+  already overdue. All moved that day; `test_performance_guards` reads each line
+  back as IST. **`close_month` stays at 00:05 UTC (05:35 IST) on the 1st**:
+  midnight IST on the 1st is the last day of the month in UTC, which cron can't
+  name. `tasks_send_reminders` is hourly and gates on `localtime()`, so it needs
+  no shift.
 
 - `timezone.now().date()` is the **UTC** date and `date.today()` is the
   *server's* clock, which is UTC on the droplet — both a day behind from

@@ -148,11 +148,17 @@ else:
         }
     }
 
+# The server's cron runs on UTC and IST = UTC + 5:30, so every time below is
+# written in UTC with the IST time it means in the comment. A job that reads
+# "today" uses timezone.localdate(), which is right at any of these hours.
 CRONJOBS = [
-    # Run close_month at 12:05 AM on 1st of every month
+    # close_month: last month's targets into history, 00:05 UTC = 05:35 IST on
+    # the 1st. Left on UTC on purpose: 12:05 AM IST on the 1st is 18:35 UTC on
+    # the last day of the month, which a cron line can't name.
     ('5 0 1 * *', 'django.core.management.call_command', ['close_month']),
-    # Clean old notifications, message logs, expired sessions every Sunday at 3 AM
-    ('0 3 * * 0', 'django.core.management.call_command', ['cleanup_data']),
+    # Clean old notifications, message logs, expired sessions: Sunday 3:00 AM IST
+    # (Saturday 21:30 UTC).
+    ('30 21 * * 6', 'django.core.management.call_command', ['cleanup_data']),
     # Every minute, in ONE process (clients/cron.py): send_followup_reminders
     # (due call follow-ups + calendar events) and tasks_ring_due (exact task
     # due-times + re-ringing unacknowledged high/critical tasks). Each CRONJOBS
@@ -160,51 +166,57 @@ CRONJOBS = [
     ('* * * * *', 'clients.cron.every_minute'),
     # Flip past-due tasks to Overdue and notify, every 15 minutes
     ('*/15 * * * *', 'django.core.management.call_command', ['tasks_mark_overdue']),
-    # Generate recurring task instances, daily at 12:20 AM
-    ('20 0 * * *', 'django.core.management.call_command', ['tasks_generate_recurring']),
+    # Generate recurring task instances, daily 12:20 AM IST (18:50 UTC).
+    ('50 18 * * *', 'django.core.management.call_command', ['tasks_generate_recurring']),
     # Employee birthdays / work anniversaries: generate them and nudge admins
-    # to actually mark the day, every morning at 8:30 AM
-    ('30 8 * * *', 'django.core.management.call_command', ['employee_milestones']),
-    # Send day-before / same-day task reminders (gated to the configured hour), hourly
+    # to actually mark the day. Daily 8:30 AM IST (03:00 UTC).
+    ('0 3 * * *', 'django.core.management.call_command', ['employee_milestones']),
+    # Day-before / same-day task reminders, hourly; the command itself waits for
+    # the configured hour, read in IST (timezone.localtime), so it needs no shift.
     ('0 * * * *', 'django.core.management.call_command', ['tasks_send_reminders']),
-    # Alert admins about employees with no synced calls for 3+ days (likely app uninstall), daily 9:15 AM
-    ('15 9 * * *', 'django.core.management.call_command', ['detect_silent_devices']),
+    # Alert admins about employees with no synced calls for 3+ days (likely app
+    # uninstall). Daily 9:15 AM IST (03:45 UTC).
+    ('45 3 * * *', 'django.core.management.call_command', ['detect_silent_devices']),
     # Issue the 2nd/3rd-year points of multiyear health policies on their
     # anniversary — the premium was paid up front, so nothing else triggers them.
-    ('10 6 * * *', 'django.core.management.call_command', ['multiyear_incentive_accruals']),
+    # Daily 6:10 AM IST (00:40 UTC).
+    ('40 0 * * *', 'django.core.management.call_command', ['multiyear_incentive_accruals']),
     # EMI-collection reminders for multiyear health policies on EMI: push +
-    # auto call-task to the client's mapped employee. 8 AM on the 3rd–5th.
-    ('0 8 3-5 * *', 'django.core.management.call_command', ['emi_reminders']),
+    # auto call-task to the client's mapped employee. 8:00 AM IST (02:30 UTC)
+    # on the 3rd–5th.
+    ('30 2 3-5 * *', 'django.core.management.call_command', ['emi_reminders']),
     # Insurance renewal reminders: a month and a week before a tracker policy's
     # end_date, ringing push + auto call-task to the client's mapped employee.
-    # Daily 8:45 AM.
-    ('45 8 * * *', 'django.core.management.call_command', ['renewal_reminders']),
+    # Daily 8:45 AM IST (03:15 UTC).
+    ('15 3 * * *', 'django.core.management.call_command', ['renewal_reminders']),
     # External policies (held by clients, not sold by us): a task 30 days before
     # each premium / renewal / money-back / maturity / vesting, rung again at 7.
-    # Daily 8:50 AM.
-    ('50 8 * * *', 'django.core.management.call_command', ['external_policy_reminders']),
+    # Daily 8:50 AM IST (03:20 UTC).
+    ('20 3 * * *', 'django.core.management.call_command', ['external_policy_reminders']),
     # Client birthdays: one task per client per year (wish them, send the
     # valuation report, review the plan) for the mapped employee + admins.
-    # Daily 8:05 AM.
-    ('5 8 * * *', 'django.core.management.call_command', ['client_birthday_tasks']),
+    # Daily 8:05 AM IST (02:35 UTC).
+    ('35 2 * * *', 'django.core.management.call_command', ['client_birthday_tasks']),
     # Clients turning 40 today: ringing retirement-planning task for their
-    # mapped employee + admins. Daily 8:15 AM. (The 40+ backlog is the same
-    # command's --backlog --apply, run by hand.)
-    ('15 8 * * *', 'django.core.management.call_command', ['retirement_alerts']),
+    # mapped employee + admins. Daily 8:15 AM IST (02:45 UTC). (The 40+ backlog
+    # is the same command's --backlog --apply, run by hand.)
+    ('45 2 * * *', 'django.core.management.call_command', ['retirement_alerts']),
     # Renewals entered 4 days ago with the Drive tick still blank: one task for
-    # the employee who entered them to upload the issued policy. Daily 9 AM.
-    ('0 9 * * *', 'django.core.management.call_command', ['renewal_upload_reminders']),
+    # the employee who entered them to upload the issued policy.
+    # Daily 9:00 AM IST (03:30 UTC).
+    ('30 3 * * *', 'django.core.management.call_command', ['renewal_upload_reminders']),
     # Premium leads nobody has touched in 7 days: one high-priority follow-up
     # task for the owner, due 10 AM, so it rings at the due minute and re-rings
-    # every 4h until acknowledged. Daily 9:10 AM.
-    ('10 9 * * *', 'django.core.management.call_command', ['premium_lead_alerts']),
-    # Last month's celebration winners, pushed to every active employee. 10 AM
-    # on the 2nd — a day's grace for month-end sales awaiting approval.
-    ('0 10 2 * *', 'django.core.management.call_command', ['celebration_announce']),
+    # every 4h until acknowledged. Daily 9:10 AM IST (03:40 UTC).
+    ('40 3 * * *', 'django.core.management.call_command', ['premium_lead_alerts']),
+    # Last month's celebration winners, pushed to every active employee.
+    # 10:00 AM IST (04:30 UTC) on the 2nd — a day's grace for month-end sales
+    # awaiting approval.
+    ('30 4 2 * *', 'django.core.management.call_command', ['celebration_announce']),
     # Running campaigns: fort-deadline nudges (7 and 2 days out), the chase on
     # clients added a week ago with no sale, Monday standings + figures, the
     # 19 Feb leaders. Switched-off campaigns are never touched.
-    # The server's cron runs on UTC: 03:50 UTC = 09:20 IST.
+    # Daily 9:20 AM IST (03:50 UTC).
     ('50 3 * * *', 'django.core.management.call_command', ['campaign_nudges']),
 ]
 

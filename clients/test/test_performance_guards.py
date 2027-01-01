@@ -182,5 +182,25 @@ class EveryMinuteCronTests(TestCase):
         call_command_jobs = {job[2][0] for job in settings.CRONJOBS if len(job) > 2}
         self.assertFalse(set(cron.EVERY_MINUTE) & call_command_jobs)
 
+    def test_daily_jobs_fire_at_their_india_time(self):
+        """The server's cron is UTC. Read each line back as IST (+5:30)."""
+        from django.conf import settings
+        ist = {
+            "tasks_generate_recurring": "00:20", "multiyear_incentive_accruals": "06:10",
+            "emi_reminders": "08:00", "client_birthday_tasks": "08:05",
+            "retirement_alerts": "08:15", "employee_milestones": "08:30",
+            "renewal_reminders": "08:45", "external_policy_reminders": "08:50",
+            "renewal_upload_reminders": "09:00", "premium_lead_alerts": "09:10",
+            "detect_silent_devices": "09:15", "campaign_nudges": "09:20",
+            "celebration_announce": "10:00", "cleanup_data": "03:00",
+        }
+        got = {}
+        for job in settings.CRONJOBS:
+            if len(job) > 2 and job[2][0] in ist:
+                minute, hour = job[0].split()[:2]
+                m = (int(hour) * 60 + int(minute) + 330) % 1440
+                got[job[2][0]] = f"{m // 60:02d}:{m % 60:02d}"
+        self.assertEqual(got, ist)
+
     def test_the_minute_jobs_still_run_for_real(self):
         cron.every_minute()            # no exception, nothing configured to push to
