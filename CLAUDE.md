@@ -305,7 +305,7 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   profit + harvested to date. That is the whole reason the history is kept.
 - Not on the app. `clients.test.test_tax_harvest` pins it.
 
-## Export Excel (All Sales, Renewals)
+## Export Excel (All Sales, Renewals, Insurance Tracker)
 
 - The **Export Excel** button on `/clients/sales/all/` submits the page's own
   filters with `export=xlsx`, so the file is exactly the list — **every row, not
@@ -330,7 +330,16 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   filed counts and the page's **Next due** (marked when estimated). Its filter bar
   got the same Month (collected) picker and exact Employee dropdown. An
   employee's export is their own renewals; `renewals.exported` is audited.
-- `clients.test.test_sales_export` and `test_renewals_export` pin them.
+- **The Insurance Tracker has one too** (`services/policies_export`): the open
+  type tab, status, search and Renewing ≤30d, in the tracker's own order. Sheets
+  Summary (per type, active cover/premium = the Active Cover tile) / Policies /
+  By insurer / By employee / Renewals by month (active policies by the month
+  their end date falls). **"Looked after by" is the reminder's rule** — client's
+  mapped employee, else the relationship manager. Policy numbers print in full
+  (masking is a list rule). No employee scope: the tracker has none.
+  `policies.exported` is audited.
+- `clients.test.test_sales_export`, `test_renewals_export` and
+  `test_policies_export` pin them.
 
 ## Renewal filing checklist
 

@@ -9,7 +9,7 @@ from datetime import timedelta
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET, require_POST
 from django.db.models import Case, Count, IntegerField, Q, Sum, When
@@ -18,9 +18,9 @@ from django.urls import reverse
 from django.utils import timezone
 
 from ..forms import ExternalPolicyForm
-from ..models import Client, ExternalPolicy, InsuranceClaim, InsurancePolicy, Sale
+from ..models import AuditLog, Client, ExternalPolicy, InsuranceClaim, InsurancePolicy, Sale
 from ..permissions import admin_required, is_admin
-from ..services import followups, insurance_sync, sales as sales_service
+from ..services import followups, insurance_sync, policies_export, sales as sales_service
 from .helpers import name_words_q
 from ..templatetags.custom_filters import inr
 
@@ -78,6 +78,12 @@ def policy_list(request):
         _live=Case(When(status=InsurancePolicy.STATUS_ACTIVE, then=0),
                    default=1, output_field=IntegerField()),
     ).order_by("_live", "end_date", "policy_number")
+
+    if request.GET.get("export") == "xlsx":
+        return _export_policies(request, rows, kind, [
+            ("Status", dict(InsurancePolicy.STATUS_CHOICES).get(status, "")), ("Search", q),
+            ("Window", f"Renewing in the 30 days from {today:%d %b %Y}" if expiring else ""),
+        ])
 
     agg = book.aggregate(
         total=Count("id"),
@@ -139,6 +145,22 @@ def policy_list(request):
         "statuses": InsurancePolicy.STATUS_CHOICES,
         "types": InsurancePolicy.TYPE_CHOICES,
     })
+
+
+def _export_policies(request, rows, kind, filters):
+    """The tracker on screen as a workbook — every policy, not one page."""
+    scope = dict(InsurancePolicy.TYPE_CHOICES).get(kind, "All types")
+    filters = [(k, v) for k, v in filters if v]
+    data, count = policies_export.workbook(rows, scope=scope, filters=filters, user=request.user)
+    AuditLog.objects.create(
+        action="policies.exported", actor=request.user, target_model="InsurancePolicy",
+        summary=f"Exported {count} polic{'y' if count == 1 else 'ies'}, {scope}"[:255],
+        details={"book": scope, "filters": dict(filters), "rows": count},
+    )
+    name = f"insurance_{kind or 'all'}_{timezone.localdate().isoformat()}"
+    resp = HttpResponse(data, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    resp["Content-Disposition"] = f'attachment; filename="{name}.xlsx"'
+    return resp
 
 
 @login_required

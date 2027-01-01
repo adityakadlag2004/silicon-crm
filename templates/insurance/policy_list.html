@@ -17,6 +17,10 @@
   {% endfor %}
   {# Policies clients hold elsewhere live on their own page — never in this book's figures. #}
   <span class="right">
+    <a href="?{% if page_qs %}{{ page_qs }}&amp;{% endif %}export=xlsx" class="ki-btn ki-btn-secondary ki-btn-sm"
+       title="Every policy on this tab with these filters, all pages, with totals by type, insurer and employee">
+      <i class="bi bi-file-earmark-excel"></i> Export Excel
+    </a>
     <a href="{% url 'clients:external_policy_list' %}" class="ki-btn ki-btn-secondary ki-btn-sm"><i class="bi bi-box-arrow-in-down-right"></i> External Policies</a>
   </span>
 </div>
