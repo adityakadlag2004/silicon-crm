@@ -305,7 +305,7 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   profit + harvested to date. That is the whole reason the history is kept.
 - Not on the app. `clients.test.test_tax_harvest` pins it.
 
-## All Sales → Export Excel
+## Export Excel (All Sales, Renewals)
 
 - The **Export Excel** button on `/clients/sales/all/` submits the page's own
   filters with `export=xlsx`, so the file is exactly the list — **every row, not
@@ -323,7 +323,14 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
 - The filter bar gained a **Month** picker (that whole month, wins over the two
   dates) and an **Employee** dropdown (people who left listed last). The employee
   match is exact now — free text `icontains` made "raj" bring in "rajesh".
-- `clients.test.test_sales_export` pins it.
+- **Renewals has the twin** (`services/renewals_export`, reusing the sales
+  helpers): a link carrying the page's own query string, so the file is the tab,
+  window and filters on screen; sheets Summary (Health / Life / Other = the tabs)
+  / Renewals / By employee / By product / Employee x Product, with Filed / Not
+  filed counts and the page's **Next due** (marked when estimated). Its filter bar
+  got the same Month (collected) picker and exact Employee dropdown. An
+  employee's export is their own renewals; `renewals.exported` is audited.
+- `clients.test.test_sales_export` and `test_renewals_export` pin them.
 
 ## Renewal filing checklist
 

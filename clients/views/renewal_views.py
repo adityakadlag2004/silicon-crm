@@ -7,14 +7,15 @@ from django.utils import timezone
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, Sum
-from django.http import HttpResponseForbidden, JsonResponse
+from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from .. import permissions
 from ..forms import EditRenewalForm, RenewalForm
 from ..templatetags.custom_filters import inr
-from ..models import Client, Renewal, Product
+from ..models import AuditLog, Client, Employee, Renewal, Product
+from ..services import renewals_export
 from .helpers import parse_date_param, name_words_q
 from .helpers import get_manager_access, success_with_drive_link as _success_with_drive_link
 
@@ -226,9 +227,9 @@ def all_renewals(request):
 	is_manager = bool(user_emp and user_emp.role == "manager")
 	manager_access = get_manager_access() if is_manager else None
 
-	if user_emp and user_emp.role == "employee":
-		renewals_qs = renewals_qs.filter(employee=user_emp)
-	elif is_manager and not permissions.can(request.user, "view_all_sales"):
+	own_only = bool(user_emp and (user_emp.role == "employee" or (
+		is_manager and not permissions.can(request.user, "view_all_sales"))))
+	if own_only:
 		renewals_qs = renewals_qs.filter(employee=user_emp)
 
 	scoped_qs = renewals_qs
@@ -241,6 +242,14 @@ def all_renewals(request):
 	end_date = (request.GET.get("end_date") or "").strip()
 	payment_start = (request.GET.get("payment_start") or "").strip()
 	payment_end = (request.GET.get("payment_end") or "").strip()
+	# A month picked is the premium collected in that whole month.
+	try:
+		picked = date.fromisoformat((request.GET.get("month") or "") + "-01")
+	except ValueError:
+		picked = None
+	if picked:
+		payment_start = picked.isoformat()
+		payment_end = picked.replace(day=calendar.monthrange(picked.year, picked.month)[1]).isoformat()
 
 	# Health and Life are different books with different renewal rhythms, so the
 	# type tabs are the primary control and everything below them — the KPI strip
@@ -289,11 +298,8 @@ def all_renewals(request):
 	if frequency in dict(Renewal.FREQUENCY_CHOICES):
 		renewals_qs = renewals_qs.filter(frequency=frequency)
 	if employee:
-		renewals_qs = renewals_qs.filter(
-			Q(employee__user__username__icontains=employee)
-			| Q(employee__user__first_name__icontains=employee)
-			| Q(employee__user__last_name__icontains=employee)
-		)
+		# Picked from a list now, so exact: "raj" must not also bring in "rajesh".
+		renewals_qs = renewals_qs.filter(employee__user__username__iexact=employee)
 	renewal_from, renewal_to = parse_date_param(start_date), parse_date_param(end_date)
 	if renewal_from:
 		renewals_qs = renewals_qs.filter(renewal_date__gte=renewal_from)
@@ -319,6 +325,17 @@ def all_renewals(request):
 	window_qs = renewals_qs
 	if kind:
 		renewals_qs = renewals_qs.filter(Renewal.kind_q(kind))
+
+	if request.GET.get("export") == "xlsx":
+		product_name = ""
+		if product_ref.isdigit():
+			product_name = Product.objects.filter(pk=product_ref).values_list("name", flat=True).first() or ""
+		return _export_renewals(request, renewals_qs, today, due,
+		                        (renewal_from, renewal_to), (payment_from, payment_to), own_only, [
+			("Type", KIND_LABELS[kind] if kind else ""), ("Product", product_name),
+			("Frequency", dict(Renewal.FREQUENCY_CHOICES).get(frequency, "")),
+			("Employee", employee), ("Search", q),
+		])
 
 	# One query for all four tab figures — Health / Life / Other / everything.
 	split = window_qs.aggregate(
@@ -439,8 +456,45 @@ def all_renewals(request):
 		"period_qstring": period_qstring,
 		"all_time_url": (f"?{period_qstring}&period=all" if period_qstring else "?period=all"),
 		"product_options": Product.objects.filter(parent__isnull=True, domain__in=[Product.DOMAIN_RENEWAL, Product.DOMAIN_BOTH]).order_by("display_order", "name"),
+		# People who left keep their old renewals, so they stay pickable (listed last).
+		"employee_options": [] if own_only else Employee.objects.select_related("user").order_by(
+			"-active", "user__first_name", "user__username"),
 	}
 	return render(request, "renewals/all_renewals.html", context)
+
+
+def _span(label, lo, hi):
+	fmt = "%d %b %Y"
+	if lo and hi:
+		return f"{label} {lo:{fmt}} – {hi:{fmt}}"
+	if lo or hi:
+		return f"{label} from {lo:{fmt}}" if lo else f"{label} until {hi:{fmt}}"
+	return ""
+
+
+def _export_renewals(request, renewals_qs, today, due, renewal_span, payment_span, own_only, filters):
+	"""The list on screen as a workbook — every row, not one page, same scope."""
+	if due == "30":
+		period = f"Due in the 30 days from {today:%d %b %Y}"
+	elif due == "overdue":
+		period = f"Overdue as of {today:%d %b %Y}"
+	else:
+		period = "; ".join(p for p in (_span("Collected", *payment_span),
+		                               _span("Renewal date", *renewal_span)) if p) or "All dates"
+	filters = [(k, v) for k, v in filters if v]
+	if own_only:
+		filters.append(("Scope", "Own renewals only"))
+	data, count = renewals_export.workbook(renewals_qs, period=period, filters=filters, user=request.user)
+	AuditLog.objects.create(
+		action="renewals.exported", actor=request.user, target_model="Renewal",
+		summary=f"Exported {count} renewal(s), {period}"[:255],
+		details={"period": period, "filters": dict(filters), "rows": count},
+	)
+	dates = [d.isoformat() for d in payment_span if d]
+	name = "renewals_" + ("_to_".join(dates) if dates else (f"due_{due}" if due else "all"))
+	resp = HttpResponse(data, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	resp["Content-Disposition"] = f'attachment; filename="{name}.xlsx"'
+	return resp
 
 
 @login_required

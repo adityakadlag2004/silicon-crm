@@ -74,12 +74,18 @@ set the window. Both keep the other's setting, so neither widens the view.
         <option value="yearly"      {% if request.GET.frequency == "yearly" %}selected{% endif %}>Yearly</option>
       </select>
     </div>
-    {% if not is_employee %}
+    {% if employee_options %}
     <div>
-      <label class="form-label">Created By</label>
-      <input type="text" name="employee" class="form-control" placeholder="Username" value="{{ request.GET.employee|default:'' }}">
+      <label class="form-label">Employee</label>
+      <select name="employee" class="form-select" aria-label="Employee">
+        <option value="">All</option>
+        {% for e in employee_options %}
+        <option value="{{ e.user.username }}" {% if request.GET.employee|lower == e.user.username|lower %}selected{% endif %}>{{ e.full_name }}{% if not e.active %} (left){% endif %}</option>
+        {% endfor %}
+      </select>
     </div>
     {% endif %}
+    <div><label class="form-label">Month collected</label><input type="month" name="month" class="form-control" aria-label="Month collected"></div>
     <div><label class="form-label">Start Date</label><input type="date" name="start_date" class="form-control" value="{{ request.GET.start_date|default:'' }}" aria-label="Start Date"></div>
     <div><label class="form-label">End Date</label><input type="date" name="end_date" class="form-control" value="{{ request.GET.end_date|default:'' }}" aria-label="End Date"></div>
     <div><label class="form-label">Payment Start</label><input type="date" name="payment_start" class="form-control" value="{{ filter_payment_start|default:'' }}" aria-label="Payment Start"></div>
@@ -88,6 +94,10 @@ set the window. Both keep the other's setting, so neither widens the view.
       <button type="submit" class="ki-btn ki-btn-primary"><i class="bi bi-search"></i> Search</button>
       <a href="{% url 'clients:all_renewals' %}" class="ki-btn ki-btn-secondary"><i class="bi bi-arrow-counterclockwise"></i> Reset</a>
       <a href="{% url 'clients:add_renewal' %}" class="ki-btn ki-btn-primary"><i class="bi bi-plus-lg"></i> Add Renewal</a>
+      <a href="?{% if qstring %}{{ qstring }}&amp;{% endif %}export=xlsx" class="ki-btn ki-btn-secondary"
+         title="Every renewal on this tab and in this window, all pages, with totals by employee and product">
+        <i class="bi bi-file-earmark-excel"></i> Export Excel
+      </a>
     </div>
   </form>
 </div>
