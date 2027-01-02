@@ -11,9 +11,11 @@ The rules of counting live here and nowhere else:
   of a multiyear premium at a time — the same volume the health ladder reads.
   Life counts ``amount``, the first instalment collected, as every report does.
 - A **new account** is a client created inside the window that has an approved
-  sale (owner's call 2026-12-28). It counts in the month of that first sale and
-  is credited to whoever made it. A client whose PAN is already on an older
-  client is a duplicate, not a new account. Created with no sale yet = pending.
+  **SIP** (owner's call 2027-01-02): a client opened for a health or life policy
+  alone is not one, and a client from before the window is old whatever they
+  buy. It counts in the month of its first SIP and is credited to whoever sold
+  it. A client whose PAN is already on an older client is a duplicate. Created
+  with no SIP yet = pending. It pays ``Campaign.account_points``, all at once.
 - AUM and the Live SIP book have no feed: their figure is typed in on the row.
 
 **Points: everything earned in the window shows, not only the campaign's
@@ -51,7 +53,8 @@ from .tasks import _add_months
 
 ZERO = Decimal("0")
 SALES_METRICS = ("sip", "cob", "health", "life")
-POINT_LABELS = {"sip": "SIP", "cob": "COB", "health": "Health", "life": "Life"}
+POINT_LABELS = {"sip": "SIP", "cob": "COB", "health": "Health", "life": "Life",
+                "accounts": "New accounts"}
 # What a metric with no CampaignProduct line says about money.
 DISPLAY_ONLY = {"aum": "Display only", "live_sip": "Display only — SIP pays through its own line"}
 
@@ -94,23 +97,51 @@ def _sales_daily(camp, metric):
     return out, points
 
 
-def new_accounts(camp):
-    """(active, pending): clients created in the window, with and without an
-    approved sale. Active rows are {"client", "employee_id", "on"}."""
-    first = Sale.objects.filter(client=OuterRef("pk"), status=Sale.STATUS_APPROVED).order_by("date", "id")
+def _campaign_clients(camp):
+    """Clients created in the window (duplicates of an older client out), each
+    with its first approved SIP."""
+    first = (Sale.objects.filter(_product_q("SIP"), client=OuterRef("pk"), status=Sale.STATUS_APPROVED)
+             .order_by("date", "id"))
     older_pan = (Client.objects.filter(pan__iexact=OuterRef("pan"), created_at__lt=OuterRef("created_at"))
                  .exclude(pan="").exclude(pan__isnull=True))
-    clients = (Client.objects.filter(created_at__date__range=[camp.start_date, camp.end_date])
-               .annotate(dup=Exists(older_pan), first_on=Subquery(first.values("date")[:1]),
-                         first_by=Subquery(first.values("employee_id")[:1]))
-               .filter(dup=False).select_related("mapped_to__user").order_by("created_at"))
-    active, pending = [], []
-    for c in clients:
-        if c.first_on is None:
-            pending.append(c)
-        elif camp.start_date <= c.first_on <= camp.end_date:
-            active.append({"client": c, "employee_id": c.first_by, "on": c.first_on})
-    return active, pending
+    older_phone = (Client.objects.filter(phone=OuterRef("phone"), created_at__lt=OuterRef("created_at"))
+                   .exclude(phone="").exclude(phone__isnull=True))
+    return (Client.objects.filter(created_at__date__range=[camp.start_date, camp.end_date])
+            .annotate(dup=Exists(older_pan), same_phone=Exists(older_phone),
+                      first_on=Subquery(first.values("date")[:1]), first_by=Subquery(first.values("employee_id")[:1]),
+                      first_sale=Subquery(first.values("pk")[:1]))
+            .filter(dup=False).select_related("mapped_to__user").order_by("created_at"))
+
+
+def _accounts(camp, clients):
+    sales = Sale.objects.select_related("client", "employee__user").in_bulk([c.first_sale for c in clients])
+    return [{"client": c, "sale": sales[c.first_sale], "employee_id": c.first_by, "on": c.first_on,
+             "points": camp.account_points or ZERO} for c in clients]
+
+
+def new_accounts(camp):
+    """(active, pending): clients created in the window, with and without an
+    approved SIP. Active rows are {"client", "sale", "employee_id", "on", "points"}."""
+    clients = list(_campaign_clients(camp))
+    active = [c for c in clients if c.first_on and camp.start_date <= c.first_on <= camp.end_date]
+    return _accounts(camp, active), [c for c in clients if c.first_on is None]
+
+
+def account_credits(employee, start, end):
+    """New accounts that pay, with the first SIP dated in [start, end], for one
+    person or (None) everyone. Read live and never stored: an account can't be
+    paid twice, and it goes if its SIP is rejected or deleted. ``incentives``
+    adds these to every "what I earned" total."""
+    from ..models import Campaign
+    out = []
+    for camp in Campaign.objects.filter(is_active=True, account_points__gt=0,
+                                        start_date__lte=end, end_date__gte=start):
+        clients = _campaign_clients(camp).filter(
+            first_on__range=[max(start, camp.start_date), min(end, camp.end_date)])
+        if employee is not None:
+            clients = clients.filter(first_by=employee.pk)
+        out += _accounts(camp, list(clients))
+    return out
 
 
 def _has_later(cp):
@@ -160,11 +191,15 @@ def board(camp, today):
     for a in active:
         acc[a["employee_id"]].append((a["on"], Decimal("1")))
     daily["accounts"] = acc
+    account_rate = camp.account_points or ZERO
+    metrics = SALES_METRICS + (("accounts",) if account_rate else ())
 
     def incentive(metric):
         code = CampaignTarget.PRODUCT_CODES.get(metric)
         if metric in DISPLAY_ONLY:
             return DISPLAY_ONLY[metric]
+        if metric == "accounts" and account_rate:
+            return f"{inr(account_rate)} pts per new client with a SIP"
         cp = lines.get(code)
         if cp is None:
             return "Regular incentive — unchanged" if code in ruled else "Incentive: to be announced"
@@ -218,13 +253,16 @@ def board(camp, today):
             # One figure per horizon; None = this product has no part due then.
             later[m] = [campaign_svc.later_value(cp, totals[m]) if _has_later(cp) and cp.later_months == h else None
                         for h in horizons]
+        points["accounts"] = _upto(mine("accounts"), camp.end_date) * account_rate
+        later["accounts"] = [None] * len(horizons)
         row = {
             "employee": emp,
             "points": [{"key": m, "label": POINT_LABELS[m], "value": points[m], "later": later[m],
                         "total": points[m] + _sum(later[m]),
-                        "slab": _slab_of(m, emp.pk, lines, standing, totals[m])} for m in SALES_METRICS],
+                        "slab": _slab_of(m, emp.pk, lines, standing, totals[m]) if m in totals else None}
+                       for m in metrics],
             "points_total": sum(points.values(), ZERO),
-            "later": [_sum(later[m][i] for m in SALES_METRICS) for i in range(len(horizons))],
+            "later": [_sum(later[m][i] for m in metrics) for i in range(len(horizons))],
             "sip": sip_total,
             "sip_points": points["sip"],
             "rank": campaign_svc.rank_of(sip_cp, sip_total) if sip_cp else "",
@@ -233,6 +271,7 @@ def board(camp, today):
             "sip_later": _sum(later["sip"]),
             "cob_later": _sum(later["cob"]),
             "accounts": _upto(mine("accounts"), camp.end_date),
+            "account_points": points["accounts"],
             "accounts_month": _in_month(mine("accounts"), month),
             "forts": [_fort(t, mine(t.metric), today) for t in forts],
             "mine": [],
@@ -266,7 +305,7 @@ def board(camp, today):
     for r in standings:
         r["due"] = [{**d, "points": due[(r["employee"].pk, d["month"])]} for d in due_months]
 
-    team_points = [_sum(r["points"][i]["total"] for r in standings) for i in range(len(SALES_METRICS))]
+    team_points = [_sum(r["points"][i]["total"] for r in standings) for i in range(len(metrics))]
     team_later = [_sum(r["later"][i] for r in standings) for i in range(len(horizons))]
     return {
         "later_horizons": horizons, "due_months": due_months,
@@ -274,11 +313,11 @@ def board(camp, today):
                  "later": team_later, "total": _sum(team_points)},
         "campaign": camp, "cards": cards, "standings": standings, "month": month,
         "days_left": max((camp.end_date - today).days, 0), "participants": n_people,
-        "pending_accounts": pending, "later": parts,
+        "pending_accounts": pending, "active_accounts": active, "later": parts,
         "leaders": {k: max(standings, key=lambda r: r[k], default=None)
                     for k in ("campaign_total", "sip", "cob", "accounts")},
         "points_total": sum((r["points_total"] for r in standings), ZERO),
-        "point_labels": [POINT_LABELS[m] for m in SALES_METRICS],
+        "point_labels": [POINT_LABELS[m] for m in metrics],
     }
 
 

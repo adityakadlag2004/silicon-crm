@@ -80,10 +80,10 @@
     </div>
     <div class="ki-split-note ki-split-earlier">
       <a href="{% url 'clients:future_points' %}">
-        <span><i class="bi bi-hourglass-split"></i> Earlier-year policies</span>
+        <span><i class="bi bi-hourglass-split"></i> New accounts &amp; earlier-year policies</span>
         <strong>{{ accrued_points|floatformat:0 }}</strong>
       </a>
-      <div class="ki-split-sub">{{ accrued_rows|length }} multiyear polic{{ accrued_rows|length|pluralize:"y,ies" }} paying a later year — earned this month, not sold this month.</div>
+      <div class="ki-split-sub">{{ accrued_rows|length }} credit{{ accrued_rows|length|pluralize }} — earned this month, outside sale points.</div>
     </div>
     {% endif %}
     <div class="ki-card-subtitle">Points by product</div>

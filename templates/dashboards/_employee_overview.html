@@ -83,7 +83,7 @@ dict built in dashboards.employee_dashboard. Styled with shared --ki-* tokens.
       <span class="foot">{% if o.behind %}{{ o.behind|length }} product{{ o.behind|length|pluralize }} behind{% elif o.target_total %}on track everywhere ✓{% else %}no target set{% endif %}</span></a>
     <a class="kpi" {% if o.accrued_points %}href="{% url 'clients:future_points' %}"{% endif %} style="--k:var(--info)"><span class="lab">Incentive Points</span><span class="val num">{{ o.points|floatformat:0 }}</span>
       {% if o.accrued_points %}
-      <span class="foot">{{ o.sales_points|floatformat:0 }} sold this month + {{ o.accrued_points|floatformat:0 }} from earlier-year policies</span>
+      <span class="foot">{{ o.sales_points|floatformat:0 }} sold this month + {{ o.accrued_points|floatformat:0 }} from new accounts and earlier-year policies</span>
       {% else %}
       <span class="foot">{{ o.extra_points|floatformat:0 }} above salary line</span>
       {% endif %}</a>

@@ -41,6 +41,9 @@ class JfmTests(TestCase):
                 product=product.name, defaults={"product_ref": product, "unit_amount": Decimal(unit),
                                                 "points_per_unit": Decimal(pts), "active": True})
         cls.cust = Client.objects.create(name="JFM Client", mapped_to=cls.rep)
+        # A client from before the campaign, whatever day the tests run on.
+        Client.objects.filter(pk=cls.cust.pk).update(created_at="2026-11-01T12:00:00+05:30")
+        cls.cust.refresh_from_db()
         call_command("seed_jfm_campaign", stdout=open("/dev/null", "w"))
         cls.camp = Campaign.objects.get(name="JFM 2027")
         cls.sip_line = cls.camp.products.get(product_ref=cls.sip)

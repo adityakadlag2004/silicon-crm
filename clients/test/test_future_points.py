@@ -282,7 +282,7 @@ class CreditedThisMonthTests(_Base):
         _sale, accrual = self._credit()
         self.client.force_login(self.user)
         html = self.client.get(reverse("clients:employee_dashboard")).content.decode()
-        self.assertIn("Earlier-year policy points", html)
+        self.assertIn("Points beyond your sales", html)
         self.assertIn("sold this month", html)
         self.assertIn(str(int(accrual.points)), html)
 
@@ -290,7 +290,7 @@ class CreditedThisMonthTests(_Base):
         self._credit()
         self.client.force_login(self.admin_user)
         html = self.client.get(reverse("clients:admin_dashboard")).content.decode()
-        self.assertIn("Earlier-year policies", html)
+        self.assertIn("earlier-year policies", html)
         self.assertIn("Sold this month", html)
 
     def test_the_monthly_report_lists_them_apart_from_the_products(self):
@@ -299,7 +299,7 @@ class CreditedThisMonthTests(_Base):
         self.client.force_login(self.user)
         html = self.client.get(reverse("clients:past_month_performance",
                                        args=[today.year, today.month])).content.decode()
-        self.assertIn("Earlier-year policy points", html)
+        self.assertIn("Points beyond sales", html)
         self.assertIn("Points from sales", html)
         self.assertIn(f"Year {accrual.year_index} of 3", html)
 
@@ -310,7 +310,7 @@ class CreditedThisMonthTests(_Base):
         self.client.force_login(self.admin_user)
         html = self.client.get(reverse("clients:admin_past_month_performance",
                                        args=[today.year, today.month])).content.decode()
-        self.assertIn("Earlier-year policy points", html)
+        self.assertIn("Points beyond sales", html)
         self.assertIn("fp_seller", html)
 
     def test_a_month_with_no_credits_says_nothing_about_them(self):
@@ -318,7 +318,7 @@ class CreditedThisMonthTests(_Base):
         is something to split."""
         self.client.force_login(self.user)
         html = self.client.get(reverse("clients:employee_dashboard")).content.decode()
-        self.assertNotIn("Earlier-year policy points", html)
+        self.assertNotIn("Points beyond your sales", html)
 
 
 class PageTests(_Base):

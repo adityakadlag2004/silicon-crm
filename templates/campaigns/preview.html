@@ -60,6 +60,13 @@
     {% empty %}
     <p class="text-muted mb-0">No products on this campaign yet.</p>
     {% endfor %}
+    {% if camp.account_points %}
+    <div class="ki-card" style="background:var(--ki-body);">
+      <strong>New accounts</strong>
+      <div class="mt-1">{{ camp.account_points|inr }} pts for each client added in the campaign whose first SIP is approved in it.
+        Health or Life alone doesn't count; clients from before {{ camp.start_date|date:"d M Y" }} are old.</div>
+    </div>
+    {% endif %}
   </div>
 </div>
 
@@ -109,6 +116,7 @@
         <tr>
           <th>Employee</th>
           {% for cp in lines %}<th>{{ cp.product_ref.name }}</th>{% endfor %}
+          {% if camp.account_points %}<th class="text-end">New accounts</th>{% endif %}
           <th class="text-end">Now</th>
           <th class="text-end">Campaign{% if late %} (from {{ camp.start_date|date:"d M" }}){% endif %}</th>
           {% if late %}<th class="text-end">Campaign (from today)</th>{% endif %}
@@ -121,6 +129,7 @@
           {% for c in r.cells %}
           <td>{% if c %}₹{{ c.total|inr }} · {{ c.points|inr }} pts{% if c.rank %}<br><span class="text-muted" style="font-size:.8rem;">{{ c.rank }}</span>{% endif %}{% else %}—{% endif %}</td>
           {% endfor %}
+          {% if camp.account_points %}<td class="text-end">{{ r.accounts }}</td>{% endif %}
           <td class="text-end">{{ r.now|inr }}</td>
           <td class="text-end"><strong>{{ r.from_start|inr }}</strong></td>
           {% if late %}<td class="text-end"><strong>{{ r.from_today|inr }}</strong></td>{% endif %}
@@ -129,7 +138,7 @@
       </tbody>
       <tfoot>
         <tr>
-          <th colspan="{{ lines|length|add:1 }}">Total</th>
+          <th colspan="{% if camp.account_points %}{{ lines|length|add:2 }}{% else %}{{ lines|length|add:1 }}{% endif %}">Total</th>
           <th class="text-end">{{ totals.now|inr }}</th>
           <th class="text-end">{{ totals.from_start|inr }}</th>
           {% if late %}<th class="text-end">{{ totals.from_today|inr }}</th>{% endif %}

@@ -5,6 +5,7 @@ product-wise promotions; during a campaign's window, sales of its products earn
 the campaign benefit instead of the regular IncentiveRule (handled in
 ``Sale.compute_points``).
 """
+import copy
 import json
 import logging
 from datetime import datetime
@@ -37,7 +38,7 @@ from ..models import (
     campaign_product_overlaps,
 )
 
-CAMPAIGN_FIELDS = ("name", "description", "start_date", "end_date", "is_active")
+CAMPAIGN_FIELDS = ("name", "description", "start_date", "end_date", "is_active", "account_points")
 LINE_FIELDS = ("benefit_type", "unit_amount", "points_per_unit", "later_points_per_unit", "later_months", "later_percent")
 SLAB_FIELDS = ("label", "threshold", "payout")
 TARGET_FIELDS = ("metric", "label", "value", "per", "period", "by_date", "base_value", "actual_value", "actual_on")
@@ -173,7 +174,10 @@ def add_campaign(request):
         description = (data.get("description") or "").strip()
         start_date = _parse_date(data.get("start_date"))
         end_date = _parse_date(data.get("end_date"))
+        account_points = _dec(data.get("account_points"))
 
+        if account_points is not None and account_points < 0:
+            return JsonResponse({"error": "Points per new account can't be negative."}, status=400)
         if not name:
             return JsonResponse({"error": "Campaign name is required."}, status=400)
         if not start_date or not end_date:
@@ -189,6 +193,7 @@ def add_campaign(request):
             start_date=start_date,
             end_date=end_date,
             is_active=False,
+            account_points=account_points,
             created_by=request.user,
         )
         _audit(request, campaign, "created", after=_snap(campaign, CAMPAIGN_FIELDS))
@@ -232,6 +237,10 @@ def update_campaign(request, campaign_id):
             campaign.name = name
         if "description" in data:
             campaign.description = (data["description"] or "").strip()
+        if "account_points" in data:
+            campaign.account_points = _dec(data["account_points"])
+            if campaign.account_points is not None and campaign.account_points < 0:
+                return JsonResponse({"error": "Points per new account can't be negative."}, status=400)
         if "start_date" in data:
             new_start = _parse_date(data["start_date"])
             if not new_start:
@@ -509,10 +518,20 @@ def campaign_preview(request, campaign_id):
     late = (campaign_svc.priced(camp, today)
             if not camp.is_active and camp.start_date < today <= camp.end_date else None)
     zero = {"now": Decimal("0"), "campaign": Decimal("0")}
+    for priced, start in ((full, camp.start_date), (late, today)):
+        if priced is None or not camp.account_points:
+            continue
+        window = copy.copy(camp)  # never saved: "count from today" makes older clients old too
+        window.start_date = start
+        for a in board_svc.new_accounts(window)[0]:
+            p = priced.setdefault(a["employee_id"], {"lines": {}, **zero, "employee": a["sale"].employee})
+            p["campaign"] += a["points"]
+            p["accounts"] = p.get("accounts", 0) + 1
     rows = []
     for emp_id, p in full.items():
         row = {"employee": p["employee"], "cells": [p["lines"].get(cp.pk) for cp in lines],
-               "now": p["now"], "from_start": p["campaign"]}
+               "now": p["now"], "from_start": p["campaign"],
+               "accounts": p.get("accounts", 0)}
         if late is not None:
             q = late.get(emp_id) or zero
             row["from_today"] = q["campaign"] + p["now"] - q["now"]

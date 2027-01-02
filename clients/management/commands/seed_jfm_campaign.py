@@ -26,7 +26,8 @@ DESCRIPTION = (
     "SIP: your Jan–Mar total decides your rank, and that rank's rate is paid on the whole total — "
     "half now, half 6 months after the sale.\n"
     "COB: 0.09% (90 pts per ₹1,00,000) when the sale is approved; a further 0.18% falls due "
-    "12 months after the transfer."
+    "12 months after the transfer.\n"
+    "New accounts: 100 pts for each client added in the campaign whose first SIP is approved."
 )
 # Points per ₹1,000 of SIP, by the employee's campaign total. Whole-rupee
 # thresholds, as everywhere in the builder: "above ₹1,50,000" starts at
@@ -40,6 +41,7 @@ SIP_RANKS = [
 ]
 COB_POINTS_PER_LAKH = 90  # Part 1, 0.09%
 COB_LATER_PER_LAKH, COB_LATER_MONTHS = 180, 12  # Part 2, 0.18% a year on — listed, not credited
+ACCOUNT_POINTS = 100  # per client added in the window with a first approved SIP
 SIP_LATER_PERCENT, SIP_LATER_MONTHS = 50, 6  # the same points, half of them six months on
 # In the campaign, paid by their regular incentive exactly as before (owner's
 # call 2026-12-31): shown on its builder, cards and board, never re-priced.
@@ -89,6 +91,10 @@ class Command(BaseCommand):
                                    base_value=None if base is None else Decimal(base))
                     for m, label, v, per, period, by, base in TARGETS)
                 done.append(f"{len(TARGETS)} targets")
+            if camp.account_points is None:
+                camp.account_points = Decimal(ACCOUNT_POINTS)
+                camp.save(update_fields=["account_points"])
+                done.append(f"{ACCOUNT_POINTS} pts per new account")
             cob = camp.products.filter(product_ref__code="COB", later_points_per_unit__isnull=True).first()
             if cob:
                 cob.later_points_per_unit, cob.later_months = Decimal(COB_LATER_PER_LAKH), COB_LATER_MONTHS

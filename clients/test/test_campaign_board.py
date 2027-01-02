@@ -94,13 +94,80 @@ class BoardTests(TestCase):
         waiting = self._client("Sale not approved", date(2027, 1, 22))
         self._sale("SIP", "5000", date(2027, 1, 23), client=waiting, status=Sale.STATUS_PENDING)
 
+        health_only = self._client("Health only", date(2027, 1, 14))
+        self._sale("HEALTH_INS", "20000", date(2027, 1, 15), client=health_only, policy_type="fresh")
+        life_then_sip = self._client("Life, then a SIP", date(2027, 1, 14))
+        self._sale("LIFE_INS", "20000", date(2027, 1, 15), client=life_then_sip, emp=self.rep2)
+        self._sale("SIP", "5000", date(2027, 2, 6), client=life_then_sip, emp=self.rep2)
+
         active, pending = campaign_board.new_accounts(self.camp)
-        self.assertEqual({a["client"].pk for a in active}, {feb.pk, both.pk})
-        self.assertEqual({c.pk for c in pending}, {kyc_only.pk, waiting.pk})
+        self.assertEqual({(a["client"].pk, a["on"]) for a in active}, {
+            (feb.pk, date(2027, 2, 5)), (both.pk, date(2027, 1, 15)), (life_then_sip.pk, date(2027, 2, 6))})
+        self.assertEqual({c.pk for c in pending}, {kyc_only.pk, waiting.pk, health_only.pk})
         jan = self._row(campaign_board.board(self.camp, date(2027, 1, 31)), self.rep)
         self.assertEqual((jan["accounts"], jan["accounts_month"]), (D("2"), D("1")))  # Feb's not in January
         feb_row = self._row(campaign_board.board(self.camp, date(2027, 2, 10)), self.rep)
         self.assertEqual(feb_row["accounts_month"], D("1"))                          # counted in February
+
+    def test_a_new_account_pays_100_once_everywhere_earnings_show(self):
+        from clients.services import campaigns as svc, incentives
+        new = self._client("Brand New", date(2027, 1, 5))
+        jan = (date(2027, 1, 1), date(2027, 1, 31))
+        first = self._sale("SIP", "10000", date(2027, 1, 6), client=new)
+        self.assertEqual(incentives.accrued_points(self.rep, *jan), D("0"))       # a draft pays nothing
+        self._live()
+        self._sale("SIP", "10000", date(2027, 1, 7), client=new)                  # a second SIP adds no account
+        self._sale("SIP", "10000", date(2027, 1, 8))                              # an old client's SIP
+        self.assertEqual(incentives.accrued_points(self.rep, *jan), D("100"))
+        self.assertEqual(incentives.accrued_points(None, *jan), D("100"))
+        self.assertEqual(incentives.accrued_points(self.rep2, *jan), D("0"))
+        self.assertEqual(incentives.accrued_points(self.rep, date(2027, 2, 1), date(2027, 2, 28)), D("0"))
+        row = self._row(campaign_board.board(self.camp, date(2027, 1, 20)), self.rep)
+        # ₹30,000 SIP at 5% = 1,500, half now — and the account's 100, all now.
+        self.assertEqual((row["points_total"], row["campaign_total"]), (D("850"), D("1600")))
+        score = svc.scoreboard([Campaign.objects.prefetch_related("products__slabs", "products__product_ref")
+                                .get(pk=self.camp.pk)], date(2027, 1, 20))[0]
+        line = next(l for l in score["lines"] if l["product"] == "New accounts")
+        self.assertEqual((line["sales"], line["earned"], score["staff"][0]["sales"]), (1, D("100"), 2))  # the two SIPs priced live
+
+        self.client.force_login(self.admin.user)
+        with _today(date(2027, 1, 20)):
+            pay = self.client.get(reverse("clients:incentive_payout"), {"month": 1, "year": 2027})
+            mine = next(r for r in pay.context["rows"] if r["employee"] == self.rep)
+            self.assertEqual(mine["total"] - mine["base"], D("100"))
+            self.assertContains(self.client.get(reverse("clients:campaign_board") + "?tab=accounts"), "Brand New")
+            preview = self.client.get(reverse("clients:campaign_preview", args=[self.camp.id]))
+            self.assertEqual((preview.context["rows"][0]["accounts"], preview.context["rows"][0]["from_start"]),
+                             (1, D("850")))
+            self.assertEqual(self.client.get(reverse("clients:admin_dashboard")).status_code, 200)
+            self.client.force_login(self.rep.user)
+            self.assertContains(self.client.get(reverse("clients:employee_dashboard")), "Brand New · new account")
+        # Rejecting its SIPs takes the account, and its points, away.
+        Sale.objects.filter(client=new).update(status=Sale.STATUS_REJECTED)
+        self.assertEqual(incentives.accrued_points(self.rep, *jan), D("0"))
+        self.assertEqual(first.client_id, new.pk)
+
+    def test_points_add_up_over_the_whole_campaign_and_never_reset_monthly(self):
+        self._live()
+        for m in (1, 2, 3):
+            c = self._client(f"New in month {m}", date(2027, m, 5))
+            self._sale("SIP", "100000", date(2027, m, 6), client=c)
+            self._sale("COB", "1000000", date(2027, m, 7))
+            self._sale("HEALTH_INS", "10000", date(2027, m, 8), policy_type="fresh")
+            self._sale("LIFE_INS", "10000", date(2027, m, 9))
+        row = self._row(campaign_board.board(self.camp, date(2027, 3, 31)), self.rep)
+        # ₹3L SIP at the campaign-wide 6% rank, not three months of ₹1L at 5%.
+        self.assertEqual({p["key"]: p["total"] for p in row["points"]}, {
+            "sip": D("18000"), "cob": D("8100"), "health": D("600"), "life": D("525"), "accounts": D("300")})
+        self.assertEqual(row["campaign_total"], D("27525"))
+
+    def test_account_points_are_set_on_the_builder(self):
+        self.client.force_login(self.admin.user)
+        url = reverse("clients:update_campaign", args=[self.camp.id])
+        for sent, kept in (("150", D("150")), ("-5", D("150")), ("", None)):
+            self.client.post(url, '{"account_points": "%s"}' % sent, content_type="application/json")
+            self.camp.refresh_from_db()
+            self.assertEqual(self.camp.account_points, kept)
 
     def test_25_active_in_january_wins_torna_for_accounts_only(self):
         for i in range(25):
@@ -113,7 +180,7 @@ class BoardTests(TestCase):
         self.assertEqual(forts[("accounts", "राजगड (Rajgad)")], "open")
         b = campaign_board.board(self.camp, date(2027, 2, 1))
         card = next(c for c in b["cards"] if c["metric"] == "accounts")
-        self.assertEqual(card["incentive"], "Incentive: to be announced")     # payout ₹0: no line pays it
+        self.assertEqual(card["incentive"], "100 pts per new client with a SIP")
         self.assertEqual((card["goal"], card["month_goal"]), (D("150"), D("50")))  # 25 × 2 people (× 3 months)
 
     # ── SIP ranks and forts ────────────────────────────────────────────────
@@ -158,7 +225,8 @@ class BoardTests(TestCase):
         b = campaign_board.board(self.camp, date(2027, 1, 20))
         row = self._row(b, self.rep)
         self.assertEqual({p["key"]: p["value"] for p in row["points"]},
-                         {"sip": D("7500"), "cob": D("1440"), "health": D("2000"), "life": D("1750")})
+                         {"sip": D("7500"), "cob": D("1440"), "health": D("2000"), "life": D("1750"),
+                          "accounts": D("0")})
         self.assertEqual((row["points_total"], row["campaign_total"], b["leaders"]["campaign_total"]["employee"]),
                          (D("12690"), D("23070"), self.rep))
         self.client.force_login(self.rep2.user)
@@ -301,11 +369,12 @@ class BoardTests(TestCase):
             "sip": (D("7500"), [D("7500"), None], D("15000")),
             "cob": (D("1440"), [None, D("2880")], D("4320")),
             "health": (D("0"), [None, None], D("0")),
-            "life": (D("1750"), [None, None], D("1750"))})
+            "life": (D("1750"), [None, None], D("1750")),
+            "accounts": (D("0"), [None, None], D("0"))})
         self.assertEqual((row["campaign_total"], row["points_total"], row["later"]),
                          (D("21070"), D("10690"), [D("7500"), D("2880")]))
         self.assertEqual((b["team"]["total"], b["team"]["now"]), (D("21070"), D("10690")))
-        self.assertEqual(b["team"]["points"], [D("15000"), D("4320"), D("0"), D("1750")])  # totals, like the rows
+        self.assertEqual(b["team"]["points"], [D("15000"), D("4320"), D("0"), D("1750"), D("0")])  # totals, like the rows
         self.assertEqual(b["team"]["now"] + sum(b["team"]["later"]), b["team"]["total"])
         self.assertEqual([(d["month"], d["points"], d["products"]) for d in row["due"]],
                          [(date(2027, 7, 1), D("7500"), "SIP"), (date(2028, 1, 1), D("2880"), "COB")])

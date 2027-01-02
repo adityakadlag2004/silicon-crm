@@ -1665,6 +1665,8 @@ unit_amount sold; target = CampaignSlab.payout points once the employee's approv
 threshold (₹); rate = the employee's approved total in the window picks the slab (threshold ₹) and its payout is \
 points per unit_amount, paid on the WHOLE total (later_percent of those points, if set, is paid later_months \
 after the sale instead of now; a unit line's later_points_per_unit likewise — Sale.points is the part paid now); \
+Campaign.account_points is paid per new account (a client created in the window whose first approved SIP is in it; \
+health or life alone does not count), on top of Sale.points; \
 regular = the product is shown in the campaign but its \
 regular incentive pays it exactly as before (no campaign rate). To explain one, query CampaignSlab filtered on \
 campaign_product__campaign__id and give each slab's label, ₹ range and payout.

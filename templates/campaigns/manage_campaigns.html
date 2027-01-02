@@ -104,6 +104,7 @@
           · <a href="?view={% if campaign.state == "live" %}live{% else %}history{% endif %}#camp-{{ campaign.id }}"><i class="bi bi-bar-chart"></i> Stats</a>
           {% endif %}
         </div>
+        {% if campaign.account_points %}<div style="font-size:.85rem;"><i class="bi bi-person-plus"></i> {{ campaign.account_points|floatformat:0 }} pts per new account (client added in the campaign + first SIP)</div>{% endif %}
         {% if campaign.description %}<div class="text-muted mt-1" style="font-size:.85rem;">{{ campaign.description }}</div>{% endif %}
         {% if not campaign.is_active %}<div class="mt-1" style="font-size:.78rem;font-weight:800;color:#92400E;letter-spacing:.03em;"><i class="bi bi-cone-striped"></i> DRAFT – NOT LIVE · pays nothing, employees can't see it</div>{% endif %}
       </div>
@@ -116,7 +117,7 @@
           <i class="bi bi-eye"></i> Preview{% if not campaign.is_active %} &amp; switch on{% endif %}
         </a>
         <button class="ki-btn ki-btn-secondary" style="padding:4px 8px;font-size:.8rem;"
-          onclick="editCampaign({{ campaign.id }}, '{{ campaign.name|escapejs }}', '{{ campaign.description|escapejs }}', '{{ campaign.start_date|date:"Y-m-d" }}', '{{ campaign.end_date|date:"Y-m-d" }}')" title="Edit Campaign">
+          onclick="editCampaign({{ campaign.id }}, '{{ campaign.name|escapejs }}', '{{ campaign.description|escapejs }}', '{{ campaign.start_date|date:"Y-m-d" }}', '{{ campaign.end_date|date:"Y-m-d" }}', '{{ campaign.account_points|default_if_none:"" }}')" title="Edit Campaign">
           <i class="bi bi-pencil"></i>
         </button>
         <button class="ki-btn" style="padding:4px 8px;font-size:.8rem;background:#fee2e2;color:#dc2626;" onclick="deleteCampaign({{ campaign.id }}, '{{ campaign.name|escapejs }}')" title="Delete Campaign">
@@ -261,6 +262,11 @@
           <div class="col-6">
             <label class="form-label fw-semibold">End Date</label>
             <input type="date" id="campaignEnd" class="form-control" aria-label="End Date">
+          </div>
+          <div class="col-12">
+            <label class="form-label fw-semibold" for="campaignAccountPoints">Points per new account (optional)</label>
+            <input type="number" min="0" step="1" id="campaignAccountPoints" class="form-control" placeholder="none">
+            <div class="form-text">A new account = a client added in the campaign whose first SIP is approved in it.</div>
           </div>
         </div>
       </div>
@@ -426,16 +432,18 @@ function showAddCampaignModal() {
   document.getElementById('campaignDescription').value = '';
   document.getElementById('campaignStart').value = '';
   document.getElementById('campaignEnd').value = '';
+  document.getElementById('campaignAccountPoints').value = '';
   new bootstrap.Modal(document.getElementById('campaignModal')).show();
 }
 
-function editCampaign(id, name, description, start, end) {
+function editCampaign(id, name, description, start, end, accountPoints) {
   document.getElementById('campaignModalTitle').innerHTML = '<i class="bi bi-megaphone me-2" style="color:var(--ki-primary);"></i>Edit Campaign';
   document.getElementById('campaignModalId').value = id;
   document.getElementById('campaignName').value = name;
   document.getElementById('campaignDescription').value = description;
   document.getElementById('campaignStart').value = start;
   document.getElementById('campaignEnd').value = end;
+  document.getElementById('campaignAccountPoints').value = accountPoints;
   new bootstrap.Modal(document.getElementById('campaignModal')).show();
 }
 
@@ -446,6 +454,7 @@ async function submitCampaign() {
     description: document.getElementById('campaignDescription').value,
     start_date: document.getElementById('campaignStart').value,
     end_date: document.getElementById('campaignEnd').value,
+    account_points: document.getElementById('campaignAccountPoints').value,
   };
   if (!payload.name) { showToast('Campaign name is required.', false); return; }
   if (!payload.start_date || !payload.end_date) { showToast('Start and end dates are required.', false); return; }

@@ -9,9 +9,9 @@ switched off: a draft is the admin's alone, notifications included.
     SIP to win तोरणा"). A window, not an exact day, so a missed morning still
     sends it; the stage is in the dedup key so each rings once. Far from the
     fort, a nudge is noise people learn to swipe away.
-  * **Pending accounts** — a client added in the campaign with no approved sale
+  * **Pending accounts** — a client added in the campaign with no approved SIP
     7 days on gets one follow-up task for its mapped employee (the admins if it
-    is unmapped): its first sale is what makes it a new account. The task
+    is unmapped): its first SIP is what makes it a new account. The task
     closes itself once that sale is approved.
   * **Monday** — each participant's standings as a tray notification, and one
     task for the admins to type the AUM / Live SIP figures if they are a week
@@ -106,9 +106,9 @@ def pending_chase(camp, b, today):
         if timezone.localtime(c.created_at).date() > today - timedelta(days=PENDING_AFTER_DAYS):
             continue
         owners = [c.mapped_to] if c.mapped_to and c.mapped_to.active else admins
-        title = f"New account pending · {c.name}: no sale yet"
-        body = (f"{c.name} was added on {timezone.localtime(c.created_at):%d %b} and has no approved sale. "
-                f"It counts as a new account in {camp.name} once its first sale is approved.\n"
+        title = f"New account pending · {c.name}: no SIP yet"
+        body = (f"{c.name} was added on {timezone.localtime(c.created_at):%d %b} and has no approved SIP. "
+                f"It counts as a new account in {camp.name} once its first SIP is approved.\n"
                 f"/clients/clients/{c.pk}/")
         for emp in owners:
             if _task(f"pacc:{c.pk}", emp, title, body, today, PENDING_TIME, client=c):
@@ -117,10 +117,10 @@ def pending_chase(camp, b, today):
 
 
 def close_sold_chases(camp):
-    """A pending-account task closes itself once the client's first sale is
+    """A pending-account task closes itself once the client's first SIP is
     approved — a chase that outlives the sale is the one people stop reading."""
     from ..models import Sale
-    sold = Sale.objects.filter(status=Sale.STATUS_APPROVED).values("client_id")
+    sold = Sale.objects.filter(campaign_board._product_q("SIP"), status=Sale.STATUS_APPROVED).values("client_id")
     return (Task.objects.filter(assign_group__startswith="pacc:", client_id__in=sold, is_deleted=False)
             .exclude(status__in=[Task.STATUS_COMPLETED, Task.STATUS_CANCELLED])
             .update(status=Task.STATUS_COMPLETED, completed_at=timezone.now()))

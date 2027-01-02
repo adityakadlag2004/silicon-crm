@@ -635,7 +635,7 @@ def incentive_payout(request):
         "kpis": [
             {"label": "Payable this month", "value": f"₹{inr(totals['total'])}", "color": "#4338CA"},
             {"label": "Of which ladder bonus", "value": f"₹{inr(totals['bonus'])}", "color": "#B45309"},
-            {"label": "Multiyear credited", "value": f"₹{inr(totals['accrued'])}", "color": "#15803D"},
+            {"label": "New accounts & multiyear", "value": f"₹{inr(totals['accrued'])}", "color": "#15803D"},
         ],
         "rows": rows, "totals": totals, "releases": releases,
         # Filtered here rather than with an {% if %} inside the loop: the

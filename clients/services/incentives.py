@@ -22,6 +22,7 @@ The accumulation window is ``IncentiveRule.slab_period`` — the calendar month
 
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 
 FY_START_MONTH = 4
 
@@ -250,7 +251,8 @@ def issue_due_accruals(sale, *, on_date=None, dry_run=False):
 
 
 def accrued_points(employee, start, end):
-    """Points issued from multiyear later years in [start, end]."""
+    """Points earned in [start, end] that no sale carries: multiyear later
+    years, and a campaign's new accounts (``campaign_board.account_credits``)."""
     from django.db.models import Sum
 
     from ..models import IncentiveAccrual
@@ -258,11 +260,17 @@ def accrued_points(employee, start, end):
     qs = IncentiveAccrual.objects.filter(due_date__gte=start, due_date__lte=end)
     if employee is not None:
         qs = qs.filter(employee=employee)
-    return qs.aggregate(t=Sum("points"))["t"] or ZERO
+    return (qs.aggregate(t=Sum("points"))["t"] or ZERO) + sum((a["points"] for a in _accounts(employee, start, end)), ZERO)
+
+
+def _accounts(employee, start, end):
+    from .campaign_board import account_credits  # it imports this module
+    return account_credits(employee, start, end)
 
 
 def accrued_rows(employee, start, end):
-    """The multiyear later-year credits that landed in [start, end], detailed.
+    """The credits behind ``accrued_points``, detailed: multiyear later years,
+    then new accounts (``is_account``), which read like an accrual to a template.
 
     ``accrued_points`` gives the figure; this gives the policies behind it, so
     a dashboard or a month's report can say *which* earlier-year policies paid
@@ -276,7 +284,10 @@ def accrued_rows(employee, start, end):
           .order_by("due_date", "id"))
     if employee is not None:
         qs = qs.filter(employee=employee)
-    return list(qs)
+    return list(qs) + [
+        SimpleNamespace(is_account=True, sale=a["sale"], employee=a["sale"].employee, employee_id=a["employee_id"],
+                        due_date=a["on"], amount=a["sale"].amount, points=a["points"])
+        for a in _accounts(employee, start, end)]
 
 
 def pending_accruals(employee=None):

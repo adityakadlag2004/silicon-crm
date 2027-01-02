@@ -766,8 +766,8 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   metric with no line keeps its **regular incentive, unchanged** — that is
   Health and Life in JFM (owner's call 2026-12-31) — and its card says so when
   the product has an active rule; with no rule either it reads "Incentive: to
-  be announced" (new accounts). Adding a line later on the builder is the whole
-  change for a product; an accounts incentive *is* a code change.
+  be announced". Adding a line later on the builder is the whole
+  change for a product.
 - **All points earned in the window show on the campaign** (owner's call
   2026-12-31): the board opens on an **All points** tab — per person SIP, COB,
   Health, Life and the total, plus a points leader and a team KPI — and the
@@ -802,10 +802,16 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
 - **Counting** (`campaign_board`): approved sales of the metric's product code,
   sub-products rolled up, dated in the window. Health = Fresh only, one year of
   a multiyear premium (`_ANNUAL_SLICE`, the health ladder's volume). Life =
-  `amount`. **A new account** = a client created in the window with an approved
-  sale, counted in the month of its first sale, credited to that sale's seller;
-  a PAN already on an older client makes it a duplicate. Created with no
-  approved sale = pending. AUM and the Live SIP book have no feed — their
+  `amount`. **A new account**
+  = a client created in the window whose **first SIP is approved in it** (owner's
+  call 2027-01-02) — a health/life-only client is not one, and every client from
+  before the window is old. Counted in the month of that SIP, credited to its
+  seller; a PAN already on an older client makes it a duplicate (a shared phone
+  is only flagged on the board: families share one). No approved SIP = pending.
+  It pays `Campaign.account_points` (migration 0152, JFM: 100), all at once.
+  **Derived, never stored** (`campaign_board.account_credits`): `incentives.
+  accrued_points` / `accrued_rows` add it, so every "what I earned" total has it
+  and a rejected SIP takes it away. AUM and the Live SIP book have no feed — their
   figure is typed into `actual_value` (Live SIP shows % of the climb from
   `base_value`).
 - **Team targets** for per-employee numbers = value × participants (× months for
@@ -820,6 +826,9 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   draft opens only for campaign managers via `?id=` and reads "nothing running"
   to anyone else. The employee dashboard carries their row
   (`campaigns/_my_campaign.html`) while a campaign with targets runs.
+- **Campaign points run over the whole window and never reset monthly** (owner's
+  call 2027-01-02). Only the monthly targets, Health's own monthly band and the
+  month's payout bill are per month.
 - **The same points, split by when they are paid** (owner's call 2027-01-02, never
   extra points): SIP = the slab decides the total, **50% with the sale, 50% six
   months on** (`CampaignProduct.later_percent` + `later_months`, migration 0151);

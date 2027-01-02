@@ -291,6 +291,20 @@ def scoreboard(campaigns, today):
                 _add(person, r)
                 person["by_line"][cp.pk] = person["by_line"].get(cp.pk, Decimal("0")) + (r["sold"] or 0)
 
+    from .campaign_board import new_accounts  # it imports this module
+    for b in boards.values():
+        camp = b["campaign"]
+        if not (camp.account_points and camp.is_active):
+            continue
+        # Counted on its own line only: the SIP behind it is already in the sales.
+        line = b["lines"]["accounts"] = {"product": "New accounts", "cp": None, **_tally(),
+                                         "note": f"{camp.account_points:.0f} pts per new client with a SIP"}
+        for a in new_accounts(camp)[0]:
+            person = b["staff"].setdefault(a["employee_id"], {"by_line": {}, **_tally()})
+            line["sales"] += 1
+            for tally in (line, b, person):
+                tally["earned"] += a["points"]
+
     people = Employee.objects.select_related("user").in_bulk(
         {e for b in boards.values() for e in b["staff"]})
     out = []

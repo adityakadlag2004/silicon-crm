@@ -9,7 +9,7 @@
   <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
     <div>
       <div class="mc-title"><i class="bi bi-flag-fill"></i> {{ b.campaign.name }}</div>
-      <div class="text-muted" style="font-size:.84rem;">{{ b.days_left }} day{{ b.days_left|pluralize }} left · {{ b.month|date:"F" }}</div>
+      <div class="text-muted" style="font-size:.84rem;">{{ b.campaign.start_date|date:"j M" }} – {{ b.campaign.end_date|date:"j M Y" }} · {{ b.days_left }} day{{ b.days_left|pluralize }} left · points add up over the whole campaign</div>
     </div>
     <a href="{% url 'clients:campaign_board' %}" class="ki-btn ki-btn-secondary ki-btn-sm"><i class="bi bi-trophy"></i> Leaderboard</a>
   </div>

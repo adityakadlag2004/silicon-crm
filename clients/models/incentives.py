@@ -173,6 +173,10 @@ class Campaign(models.Model):
         default=True,
         help_text="Manual kill switch. A campaign only applies when active AND the sale date is within the window.",
     )
+    account_points = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True, validators=[MinValueValidator(Decimal("0"))],
+        help_text="Points per new account: a client added in the window whose first SIP is approved in it. Blank = none.",
+    )
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
     created_at = models.DateTimeField(auto_now_add=True)
 
