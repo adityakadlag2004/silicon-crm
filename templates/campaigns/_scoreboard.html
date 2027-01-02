@@ -29,6 +29,7 @@
           {% if not line.cp %}Taken off the campaign
           {% elif line.cp.benefit_type == "unit" %}{{ line.cp.points_per_unit|floatformat:"-3" }} pts per ₹{{ line.cp.unit_amount|inr }}
           {% else %}{{ line.cp.get_benefit_type_display }}{% endif %}
+          {% if line.cp.split_note %}<div style="font-size:.78rem;">Paid {{ line.cp.split_note }}; points here are the part paid now</div>{% endif %}
         </td>
         <td class="text-end">{{ line.sales }}</td>
         <td class="text-end">{{ line.sold|inr }}</td>

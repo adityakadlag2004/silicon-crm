@@ -356,6 +356,7 @@ class Sale(models.Model):
             unit = cp.unit_amount or Decimal("0")
             rate = next((s.payout for s in slab_qs if cumulative_amount >= s.threshold), Decimal("0"))
             payout = cumulative_amount / unit * rate if unit > 0 else Decimal("0")
+            payout *= 1 - cp.held_share  # the held part is listed, not credited
         else:
             payout = next((s.payout for s in slab_qs if cumulative_amount >= s.threshold), Decimal("0.00"))
 

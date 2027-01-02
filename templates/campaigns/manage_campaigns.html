@@ -170,11 +170,16 @@
             A second part due later (JFM COB: 180 per ₹1,00,000 after 12 months).
             Listed on the campaign board with its due date, never credited.
           {% endcomment %}
-          <div class="col-6 cp-later-{{ cp.id }}" style="{% if cp.benefit_type != "unit" %}display:none;{% endif %}">
+          {% comment %} A slab rate holds back a share of the same points (JFM SIP: 50% after 6 months). {% endcomment %}
+          <div class="col-6" id="cp-lpctwrap-{{ cp.id }}" style="{% if cp.benefit_type != "rate" %}display:none;{% endif %}">
+            <label class="form-label" for="cp-lpct-{{ cp.id }}" style="font-size:.78rem;font-weight:600;">% of points paid later</label>
+            <input type="number" step="0.01" min="0" max="99" class="form-control form-control-sm" id="cp-lpct-{{ cp.id }}" value="{{ cp.later_percent|default_if_none:'' }}" onchange="saveProductField({{ cp.id }})" placeholder="none">
+          </div>
+          <div class="col-6" id="cp-lppuwrap-{{ cp.id }}" style="{% if cp.benefit_type != "unit" %}display:none;{% endif %}">
             <label class="form-label" style="font-size:.78rem;font-weight:600;">Later points per unit</label>
             <input type="number" step="0.001" class="form-control form-control-sm" id="cp-lppu-{{ cp.id }}" value="{{ cp.later_points_per_unit|default_if_none:'' }}" onchange="saveProductField({{ cp.id }})" placeholder="none">
           </div>
-          <div class="col-6 cp-later-{{ cp.id }}" style="{% if cp.benefit_type != "unit" %}display:none;{% endif %}">
+          <div class="col-6 cp-later-{{ cp.id }}" style="{% if cp.benefit_type != "unit" and cp.benefit_type != "rate" %}display:none;{% endif %}">
             <label class="form-label" style="font-size:.78rem;font-weight:600;">…due after (months)</label>
             <input type="number" step="1" min="1" class="form-control form-control-sm" id="cp-lmon-{{ cp.id }}" value="{{ cp.later_months|default_if_none:'' }}" onchange="saveProductField({{ cp.id }})" placeholder="12">
           </div>
@@ -512,7 +517,9 @@ function changeBenefitType(cpId) {
   document.getElementById(`cp-unit-${cpId}`).style.display = (benefit === 'target' || benefit === 'regular') ? 'none' : '';
   document.getElementById(`cp-target-${cpId}`).style.display = (benefit === 'unit' || benefit === 'regular') ? 'none' : '';
   document.getElementById(`cp-ppuwrap-${cpId}`).style.display = benefit === 'rate' ? 'none' : '';
-  document.querySelectorAll(`.cp-later-${cpId}`).forEach(el => { el.style.display = benefit === 'unit' ? '' : 'none'; });
+  document.querySelectorAll(`.cp-later-${cpId}`).forEach(el => { el.style.display = (benefit === 'unit' || benefit === 'rate') ? '' : 'none'; });
+  document.getElementById(`cp-lppuwrap-${cpId}`).style.display = benefit === 'unit' ? '' : 'none';
+  document.getElementById(`cp-lpctwrap-${cpId}`).style.display = benefit === 'rate' ? '' : 'none';
   saveProductField(cpId);
 }
 
@@ -522,9 +529,8 @@ async function saveProductField(cpId) {
   if (benefit === 'unit' || benefit === 'rate') {
     payload.unit_amount = document.getElementById(`cp-unitamt-${cpId}`).value;
     payload.points_per_unit = document.getElementById(`cp-ppu-${cpId}`).value;
-  }
-  if (benefit === 'unit') {
-    payload.later_points_per_unit = document.getElementById(`cp-lppu-${cpId}`).value;
+    if (benefit === 'unit') payload.later_points_per_unit = document.getElementById(`cp-lppu-${cpId}`).value;
+    else payload.later_percent = document.getElementById(`cp-lpct-${cpId}`).value;
     payload.later_months = document.getElementById(`cp-lmon-${cpId}`).value;
   }
   try {

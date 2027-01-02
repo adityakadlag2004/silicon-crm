@@ -38,7 +38,7 @@ from ..models import (
 )
 
 CAMPAIGN_FIELDS = ("name", "description", "start_date", "end_date", "is_active")
-LINE_FIELDS = ("benefit_type", "unit_amount", "points_per_unit", "later_points_per_unit", "later_months")
+LINE_FIELDS = ("benefit_type", "unit_amount", "points_per_unit", "later_points_per_unit", "later_months", "later_percent")
 SLAB_FIELDS = ("label", "threshold", "payout")
 TARGET_FIELDS = ("metric", "label", "value", "per", "period", "by_date", "base_value", "actual_value", "actual_on")
 
@@ -351,7 +351,7 @@ def update_campaign_product(request, product_id):
     blocked = _live_guard(request, cp.campaign)
     if blocked:
         return blocked
-    before = _snap(cp, LINE_FIELDS)
+    before, held = _snap(cp, LINE_FIELDS), cp.held_share
     try:
         data = json.loads(request.body)
         if "benefit_type" in data:
@@ -368,10 +368,18 @@ def update_campaign_product(request, product_id):
         if "later_months" in data:
             months = _dec(data["later_months"])
             cp.later_months = int(months) if months and months > 0 else None
+        if "later_percent" in data:
+            cp.later_percent = _dec(data["later_percent"]) or None
+            if cp.later_percent is not None and not 0 < cp.later_percent < 100:
+                return JsonResponse({"error": "The part paid later must be between 0 and 100%."}, status=400)
         if cp.benefit_type in (CampaignProduct.BENEFIT_UNIT, CampaignProduct.BENEFIT_RATE) and (
                 not cp.unit_amount or cp.unit_amount <= 0):
             return JsonResponse({"error": "Unit amount must be positive."}, status=400)
-        cp.save()
+        with transaction.atomic():
+            cp.save()
+            if cp.campaign.is_active and cp.held_share != held:
+                # Sales already booked were credited under the old split.
+                campaign_svc.reprice(cp.campaign, cp.campaign.start_date, cp.campaign.end_date)
         _audit(request, cp.campaign, f"{cp.product_ref.name} updated", before, _snap(cp, LINE_FIELDS))
         return JsonResponse({"success": True, "message": f"{cp.product_ref.name} updated."})
     except Exception:
@@ -634,22 +642,28 @@ def campaign_board(request):
 
     b = board_svc.board(camp, today)
     tab = request.GET.get("tab")
-    if tab not in ("points", "sip", "cob", "accounts"):
+    if tab not in ("points", "sip", "cob", "accounts", "later"):
         tab = "points"
-    key = "points_total" if tab == "points" else tab
+    key = "campaign_total" if tab in ("points", "later") else tab
     b["standings"].sort(key=lambda r: (r[key], r["employee"].pk), reverse=True)
     crumbs[-1]["label"] = camp.name
     return render(request, "campaigns/board.html", {
         "b": b, "camp": camp, "tab": tab, "manage": manage, "today": today,
         "crumbs": crumbs, "kpis": [
-            {"label": "Points earned", "value": inr(b["points_total"]), "color": "#15803D",
+            {"label": "Campaign points", "value": inr(b["team"]["total"]), "color": "#4338CA",
+             "sub": "everything earned in the campaign, now and later"},
+            {"label": "Paid now", "value": inr(b["points_total"]), "color": "#15803D",
              "sub": "SIP + COB at campaign rates · Health + Life at their regular rates"},
+        ] + [
+            {"label": f"After {h} months", "value": inr(v), "color": "#B45309",
+             "sub": "points still to fall due, if the money stays with us"}
+            for h, v in zip(b["later_horizons"], b["team"]["later"])
         ] + [_card_kpi(c) for c in b["cards"]] + [
             {"label": "Days left", "value": b["days_left"], "color": "#475569",
              "sub": f"ends {camp.end_date:%d %b %Y}"}],
         "tabs": [{"key": k, "label": label, "active": k == tab}
                  for k, label in (("points", "All points"), ("sip", "SIP"), ("cob", "COB"),
-                                  ("accounts", "New accounts"))],
+                                  ("accounts", "New accounts"), ("later", "Future points"))],
     })
 
 

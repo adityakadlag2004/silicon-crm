@@ -54,6 +54,7 @@
           </tbody>
         </table>
       </div>
+      {% if cp.split_note %}<div class="mt-1"><strong>Paid {{ cp.split_note }}.</strong> Points below are the part paid now.</div>{% endif %}
       {% endif %}
     </div>
     {% empty %}

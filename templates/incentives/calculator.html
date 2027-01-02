@@ -148,7 +148,7 @@
         <td class="text-end"><strong>₹{{ l.added|inr }}</strong></td>
         <td style="font-size:.86rem;">
           {% if l.campaign %}
-            ₹{{ l.final_volume|inr }} in the campaign{% if l.rank %} → <strong>{{ l.rank }}</strong>{% endif %}.
+            ₹{{ l.final_volume|inr }} in the campaign{% if l.rank %} → <strong>{{ l.rank }}</strong>{% endif %}.{% if l.split %} Paid {{ l.split }}; the points here are the part paid now.{% endif %}
           {% elif l.rule.slab_mode == 'rate' %}
             ₹{{ l.final_volume|inr }} this month → the <strong>{{ l.per_lakh|inr }} points per ₹1,00,000</strong> step.
             {% if l.port_assumed %}

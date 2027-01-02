@@ -129,11 +129,11 @@ def close_sold_chases(camp):
 def weekly_standings(camp, b, today):
     if today.weekday() != MONDAY:
         return 0
-    ranked = sorted(b["standings"], key=lambda r: r["points_total"], reverse=True)
+    ranked = sorted(b["standings"], key=lambda r: r["campaign_total"], reverse=True)
     sent = 0
     for place, row in enumerate(ranked, 1):
         user = row["employee"].user
-        parts = [f"{inr(row['points_total'])} pts — #{place} of {len(ranked)} on points"]
+        parts = [f"{inr(row['campaign_total'])} pts — #{place} of {len(ranked)} on points"]
         sip = next((p["slab"] for p in row["points"] if p["key"] == "sip" and p["slab"]), None)
         if sip and sip["name"]:
             parts.append(f"SIP {sip['name']}" + (f", ₹{inr(sip['gap'])} → {sip['next']}" if sip["next"] else ""))
@@ -155,7 +155,7 @@ def leaders_announcement(camp, b, today):
         return 0
     lead = b["leaders"]
     bits = []
-    for key, label, fmt in (("points_total", "Points", lambda v: f"{inr(v)} pts"),
+    for key, label, fmt in (("campaign_total", "Points", lambda v: f"{inr(v)} pts"),
                             ("sip", "SIP", lambda v: f"₹{inr(v)}"),
                             ("cob", "COB", lambda v: f"₹{inr(v)}"),
                             ("accounts", "New accounts", lambda v: f"{v:.0f}")):

@@ -120,7 +120,7 @@ class BoardTests(TestCase):
     def test_sip_rank_and_torna(self):
         self._sale("SIP", "250000", date(2027, 1, 20))
         row = self._row(campaign_board.board(self.camp, date(2027, 1, 25)), self.rep)
-        self.assertEqual((row["rank"], row["sip_points"]), ("शिलेदार (Shiledar)", D("15000")))
+        self.assertEqual((row["rank"], row["sip_points"]), ("शिलेदार (Shiledar)", D("7500")))
         self.assertEqual((row["to_next"], row["next_rank"]), (D("50001"), "जुमलेदार (Jumledar)"))
         torna = next(f for f in row["forts"] if f["metric"] == "sip" and f["by_date"] == date(2027, 1, 31))
         self.assertEqual(torna["state"], "won")
@@ -148,7 +148,7 @@ class BoardTests(TestCase):
     # ── Every point earned in the window shows ─────────────────────────────
     def test_health_and_life_keep_their_regular_points_and_show_on_the_campaign(self):
         self._live()
-        self._sale("SIP", "250000", date(2027, 1, 10))                       # campaign: 6% → 15,000
+        self._sale("SIP", "250000", date(2027, 1, 10))                       # campaign: 6% → 15,000, half now
         self._sale("COB", "1600000", date(2027, 1, 11))                      # campaign: 0.09% → 1,440
         health = self._sale("HEALTH_INS", "100000", date(2027, 1, 12), policy_type="fresh")
         life = self._sale("LIFE_INS", "100000", date(2027, 1, 13))
@@ -158,18 +158,19 @@ class BoardTests(TestCase):
         b = campaign_board.board(self.camp, date(2027, 1, 20))
         row = self._row(b, self.rep)
         self.assertEqual({p["key"]: p["value"] for p in row["points"]},
-                         {"sip": D("15000"), "cob": D("1440"), "health": D("2000"), "life": D("1750")})
-        self.assertEqual((row["points_total"], b["leaders"]["points_total"]["employee"]), (D("20190"), self.rep))
+                         {"sip": D("7500"), "cob": D("1440"), "health": D("2000"), "life": D("1750")})
+        self.assertEqual((row["points_total"], row["campaign_total"], b["leaders"]["campaign_total"]["employee"]),
+                         (D("12690"), D("23070"), self.rep))
         self.client.force_login(self.rep2.user)
         with _today(date(2027, 1, 20)):
             r = self.client.get(reverse("clients:campaign_board"))
         self.assertEqual(r.context["tab"], "points")                         # opens on all points
-        self.assertContains(r, "20,190")
+        self.assertContains(r, "23,070")
         self.client.force_login(self.rep.user)
         with _today(date(2027, 1, 20)):
             dash = self.client.get(reverse("clients:employee_dashboard")).content.decode()
         self.assertIn("points in the campaign", dash)
-        self.assertIn("20,190", dash)
+        self.assertIn("23,070", dash)
 
     def test_each_product_shows_the_slab_it_has_reached(self):
         """Display only: SIP reads the campaign's rank, Health and Life their
@@ -285,6 +286,50 @@ class BoardTests(TestCase):
                          [(date(2028, 2, 10), D("2880.00")), (date(2028, 3, 1), D("1800.00"))])
         self.assertEqual(self._row(campaign_board.board(self.camp, date(2027, 3, 5)), self.rep)["cob_later"], D("4680"))
 
+    def test_points_split_by_product_into_now_and_later(self):
+        """The slab decides SIP's points; half is paid now and half 6 months on
+        — the same points, split by time. COB is split at 12 months."""
+        self._live()
+        sip = self._sale("SIP", "250000", date(2027, 1, 10))
+        self._sale("COB", "1600000", date(2027, 1, 11))
+        self._sale("LIFE_INS", "100000", date(2027, 1, 13))
+        self.assertEqual(sip.points, D("7500"))                               # only the half paid now is credited
+        b = campaign_board.board(self.camp, date(2027, 1, 20))
+        row = self._row(b, self.rep)
+        self.assertEqual(b["later_horizons"], [6, 12])
+        self.assertEqual({p["key"]: (p["value"], p["later"], p["total"]) for p in row["points"]}, {
+            "sip": (D("7500"), [D("7500"), None], D("15000")),
+            "cob": (D("1440"), [None, D("2880")], D("4320")),
+            "health": (D("0"), [None, None], D("0")),
+            "life": (D("1750"), [None, None], D("1750"))})
+        self.assertEqual((row["campaign_total"], row["points_total"], row["later"]),
+                         (D("21070"), D("10690"), [D("7500"), D("2880")]))
+        self.assertEqual((b["team"]["total"], b["team"]["now"]), (D("21070"), D("10690")))
+        self.assertEqual(b["team"]["points"], [D("15000"), D("4320"), D("0"), D("1750")])  # totals, like the rows
+        self.assertEqual(b["team"]["now"] + sum(b["team"]["later"]), b["team"]["total"])
+        self.assertEqual([(d["month"], d["points"], d["products"]) for d in row["due"]],
+                         [(date(2027, 7, 1), D("7500"), "SIP"), (date(2028, 1, 1), D("2880"), "COB")])
+        with _today(date(2027, 1, 20)):
+            self.client.force_login(self.rep.user)
+            dash = self.client.get(reverse("clients:employee_dashboard"))
+            board = self.client.get(reverse("clients:campaign_board"))
+            dates = self.client.get(reverse("clients:campaign_board") + "?tab=later")
+        for page in (board, dash):
+            for text in ("After 6 months", "After 12 months", "21,070", "10,690", "7,500", "2,880"):
+                self.assertContains(page, text)
+        self.assertContains(dash, "Jul 2027")
+        self.assertContains(dates, "10 Jul 2027")
+
+    def test_the_schedule_adds_up_when_a_sale_reaches_a_new_slab(self):
+        """₹1L then ₹1L: the second lifts both to 6%, so its later part carries
+        the step-up — exactly as its points now do."""
+        self._live()
+        sales = [self._sale("SIP", "100000", d) for d in (date(2027, 1, 10), date(2027, 2, 10))]
+        b = campaign_board.board(self.camp, date(2027, 2, 20))
+        self.assertEqual([l["points"] for l in b["later"]], [s.points for s in sales])
+        self.assertEqual([l["points"] for l in b["later"]], [D("2500"), D("3500")])
+        self.assertEqual(self._row(b, self.rep)["sip_later"], D("6000"))
+
     # ── Who sees the board ─────────────────────────────────────────────────
     def test_a_draft_board_is_the_admins_alone(self):
         self._sale("SIP", "250000", date(2027, 1, 20))
@@ -356,7 +401,7 @@ class BoardTests(TestCase):
             r = self.client.get(reverse("clients:incentive_calculator"),
                                 {"rule_0": self.sip_rule.id, "amount_0": "50000"})
         line = next(l for l in r.context["lines"] if l["rule"].pk == self.sip_rule.pk)
-        self.assertEqual((line["campaign"], line["added"]), ("JFM 2027", D("3000")))  # ₹3L at 6% − ₹2.5L at 6%
+        self.assertEqual((line["campaign"], line["added"]), ("JFM 2027", D("1500")))  # half of ₹3L at 6% − ₹2.5L at 6%
         self.assertContains(r, "शिलेदार")
 
     def test_try_a_sale_under_the_campaign(self):
@@ -364,7 +409,8 @@ class BoardTests(TestCase):
         url = reverse("clients:incentive_structure")
         r = self.client.get(url, {"rule": self.sip_rule.id, "amount": "100000", "prior_volume": "500000",
                                   "campaign": self.camp.id})
-        self.assertEqual(r.context["trial"]["result"]["total"], D("7000"))     # ₹6L at 7% − ₹5L at 7%
+        self.assertEqual(r.context["trial"]["result"]["total"], D("3500"))     # half of ₹6L at 7% − ₹5L at 7%
+        self.assertIn("3,500 pts falls due 6 months", r.context["trial"]["result"]["basis"])
         r = self.client.get(url, {"rule": self.cob_rule.id, "amount": "1600000", "campaign": self.camp.id})
         self.assertEqual(r.context["trial"]["result"]["total"], D("1440"))
         self.assertIn("2,880", r.context["trial"]["result"]["basis"])

@@ -107,6 +107,7 @@
           {% if c.pending_points %}<span class="challenge-pending">+{{ c.pending_points|floatformat:0 }} pending</span>{% endif %}
         </div>
       {% endif %}
+      {% if c.cp.split_note %}<p class="challenge-desc" style="font-size:.82rem;"><i class="bi bi-calendar2-check"></i> Points paid {{ c.cp.split_note }}. Points on this card are the part paid now.</p>{% endif %}
       {% if c.slabs or c.description %}
       <details class="challenge-details">
         <summary>{% if c.slabs %}See all slabs{% else %}Details{% endif %}</summary>

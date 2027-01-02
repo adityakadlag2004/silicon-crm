@@ -3,7 +3,7 @@
 from decimal import Decimal
 
 from django.conf import settings
-from django.core.validators import MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 
@@ -225,6 +225,14 @@ class CampaignProduct(models.Model):
         help_text="Further points per unit_amount, due later_months after the sale. Listed, not credited.",
     )
     later_months = models.PositiveSmallIntegerField(null=True, blank=True)
+    # A slab rate's later part is a share of the SAME points, never extra (JFM
+    # SIP: the slab decides the total, 50% with the sale, 50% six months on).
+    # Sale.points carries the part paid now; the rest is listed like COB's.
+    later_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal("0.01")), MaxValueValidator(Decimal("99.99"))],
+        help_text="Slab rate only: % of the points held back until later_months after the sale.",
+    )
 
     class Meta:
         unique_together = [("campaign", "product_ref")]
@@ -236,6 +244,24 @@ class CampaignProduct(models.Model):
     def pays(self):
         """Does this line price its sales? A regular line only shows them."""
         return self.benefit_type != self.BENEFIT_REGULAR
+
+    @property
+    def held_share(self):
+        """The fraction of a slab rate's points paid later (0 = all now)."""
+        if self.benefit_type == self.BENEFIT_RATE and self.later_percent and self.later_months:
+            return self.later_percent / 100
+        return Decimal("0")
+
+    @property
+    def split_note(self):
+        """When the points are paid, in words; "" if all with the sale."""
+        if self.held_share:
+            held = float(self.later_percent)
+            return f"{100 - held:g}% now, {held:g}% after {self.later_months} months"
+        if self.benefit_type == self.BENEFIT_UNIT and self.later_points_per_unit and self.later_months:
+            return (f"{float(self.points_per_unit or 0):g} now, {float(self.later_points_per_unit):g} "
+                    f"after {self.later_months} months")
+        return ""
 
     def sales_q(self):
         """The sales this line covers: its product and every sub-product under

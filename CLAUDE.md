@@ -746,7 +746,8 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   AuditLog row with before/after. A live date change re-prices the old ∪ new window.
 - **JFM 2027** (1 Jan – 31 Mar 2027) is made by `seed_jfm_campaign`, switched off;
   re-running changes nothing. SIP = slab rate per ₹1,000 on the whole JFM total,
-  paid in full on approval (owner's call 2026-12-28: no instalment checks, no
+  half on approval and half 6 months on (owner's call 2027-01-02; no instalment
+  checks, no
   top-up/restart/COB-folio rules): मावळा 50 → शिलेदार 60 (from ₹1,50,001) →
   जुमलेदार 70 (₹3,00,001) → सुभेदार 75 (₹6,00,001) → सरनोबत 80 (₹10,00,000).
   COB = 90 pts per ₹1,00,000 (0.09%) on approval; the other **0.18% is due 12
@@ -819,9 +820,18 @@ Local dev: `.venv/bin/python manage.py runserver` (Python 3.12 venv at `.venv/`)
   draft opens only for campaign managers via `?id=` and reads "nothing running"
   to anyone else. The employee dashboard carries their row
   (`campaigns/_my_campaign.html`) while a campaign with targets runs.
-- **COB Part 2 is listed, never credited**: `CampaignProduct.later_points_per_unit`
-  / `later_months` (180 per ₹1,00,000 after 12 months) put each COB sale on the
-  board's "Part 2 still to fall due" list with its due date; whoever pays it
+- **The same points, split by when they are paid** (owner's call 2027-01-02, never
+  extra points): SIP = the slab decides the total, **50% with the sale, 50% six
+  months on** (`CampaignProduct.later_percent` + `later_months`, migration 0151);
+  COB = 90 now, 180 after 12 months; Health and Life on issuance. `Sale.points`
+  carries **only the part paid now**, so a month's payout bill is right;
+  `campaigns.campaign_value` is now, `later_value` is later. The board and the
+  dashboard card show product totals, Paid now, a column per horizon and a
+  month-by-month schedule. Ranks, leaders and nudges read `campaign_total`
+  (now + later). Changing the split on a live campaign re-prices the window.
+- **A later part is listed, never credited**: `CampaignProduct.later_points_per_unit`
+  / `later_months` (COB) and a slab rate's `later_percent` (SIP) put each sale on the
+  board's **Future points** tab with its due date; whoever pays it
   decides on the assets still with us. Part 1 is the line's ordinary points.
 - Targets are edited on the Preview page (`campaign_target_save`): free in
   draft, **Confirm tick while live**, every change an AuditLog row.

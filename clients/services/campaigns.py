@@ -12,7 +12,8 @@ from ..models import Campaign, CampaignProduct, Employee, Sale
 
 
 def campaign_value(cp, total):
-    """Points a person's window total is worth on this line — what the
+    """Points a person's window total pays NOW on this line (a part held for
+    later is ``later_value``, not here) — what the
     slab-delta engine (Sale._compute_campaign_points) has paid once every
     sale is in. The what-if dial and "₹X more → +Y pts" both read it."""
     total = Decimal(total or 0)
@@ -23,8 +24,19 @@ def campaign_value(cp, total):
                  if total >= s.threshold), None)
     pay = slab.payout if slab else Decimal("0")
     if cp.benefit_type == CampaignProduct.BENEFIT_RATE:
-        return total / unit * pay if unit > 0 else Decimal("0")
+        return total / unit * pay * (1 - cp.held_share) if unit > 0 else Decimal("0")
     return pay
+
+
+def later_value(cp, total):
+    """Points the same total pays ``cp.later_months`` after the sale: a share
+    of a slab rate's points, or a per-unit line's own later rate. 0 if none."""
+    if cp.held_share:
+        return campaign_value(cp, total) / (1 - cp.held_share) * cp.held_share
+    if (cp.benefit_type == CampaignProduct.BENEFIT_UNIT and cp.later_points_per_unit
+            and cp.later_months and cp.unit_amount):
+        return Decimal(total or 0) / cp.unit_amount * cp.later_points_per_unit
+    return Decimal("0")
 
 
 def _rank(board, mine):

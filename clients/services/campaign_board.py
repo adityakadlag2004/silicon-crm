@@ -23,6 +23,12 @@ regular incentive unchanged, and the board shows the points those sales
 actually carry. The Life FY prize is paid after the year closes and is not a
 sale's points, so it is not in the figure.
 
+**Now and later are the same points, split by time** (owner's call 2027-01-02):
+SIP pays half with the sale and half after 6 months, COB its later part after
+12. Each horizon has its own column (``later_horizons``) beside the points paid
+now (``points_total``), and they add up to ``campaign_total`` — the figure ranks,
+leaders and nudges read. ``due`` says which month each later part is paid in.
+
 **Slabs: each product shows the slab it has reached** (owner's call
 2026-12-31, display only). SIP reads the campaign's own ranks; a product the
 campaign leaves on its regular incentive reads that rule's own slabs, exactly
@@ -107,6 +113,11 @@ def new_accounts(camp):
     return active, pending
 
 
+def _has_later(cp):
+    """Does this line pay a further part some months after the sale?"""
+    return bool(cp and cp.unit_amount and cp.split_note)
+
+
 def _upto(rows, until):
     return sum((v for d, v in rows if d <= until), ZERO)
 
@@ -158,11 +169,10 @@ def board(camp, today):
         if cp is None:
             return "Regular incentive — unchanged" if code in ruled else "Incentive: to be announced"
         if cp.benefit_type == cp.BENEFIT_RATE:
-            return "Rank rate on the whole campaign total"
-        text = f"{cp.points_per_unit:g} pts per ₹{inr(cp.unit_amount)}"
-        if cp.later_points_per_unit:
-            text += f" now + {cp.later_points_per_unit:g} after {cp.later_months} months"
-        return text
+            text = "Rank rate on the whole campaign total"
+            return text + (f" — {cp.split_note}" if _has_later(cp) else "")
+        rate = cp.split_note if _has_later(cp) else f"{float(cp.points_per_unit or 0):g}"
+        return f"Pts per ₹{inr(cp.unit_amount)}: {rate}"
 
     # Headline targets → traction cards, team-wide and per person.
     cards = []
@@ -189,7 +199,9 @@ def board(camp, today):
 
     # One row per participant: their totals, their forts, their own targets.
     forts = [t for t in targets if t.by_date]
-    sip_cp, cob_cp = lines.get("SIP"), lines.get("COB")
+    sip_cp = lines.get("SIP")
+    horizons = sorted({cp.later_months for code, cp in lines.items()
+                       if code in CampaignTarget.PRODUCT_CODES.values() and _has_later(cp)})
     standings = []
     for emp in people:
         def mine(metric):
@@ -199,27 +211,33 @@ def board(camp, today):
         # A campaign line shows what it pays; a product without one shows the
         # points its sales carry under the regular incentive.
         totals = {m: _upto(mine(m), camp.end_date) for m in SALES_METRICS}
-        points = {}
+        points, later = {}, {}
         for m in SALES_METRICS:
             cp = lines.get(CampaignTarget.PRODUCT_CODES[m])
             points[m] = campaign_svc.campaign_value(cp, totals[m]) if cp else carried[m].get(emp.pk, ZERO)
+            # One figure per horizon; None = this product has no part due then.
+            later[m] = [campaign_svc.later_value(cp, totals[m]) if _has_later(cp) and cp.later_months == h else None
+                        for h in horizons]
         row = {
             "employee": emp,
-            "points": [{"key": m, "label": POINT_LABELS[m], "value": points[m],
+            "points": [{"key": m, "label": POINT_LABELS[m], "value": points[m], "later": later[m],
+                        "total": points[m] + _sum(later[m]),
                         "slab": _slab_of(m, emp.pk, lines, standing, totals[m])} for m in SALES_METRICS],
             "points_total": sum(points.values(), ZERO),
+            "later": [_sum(later[m][i] for m in SALES_METRICS) for i in range(len(horizons))],
             "sip": sip_total,
             "sip_points": points["sip"],
             "rank": campaign_svc.rank_of(sip_cp, sip_total) if sip_cp else "",
             "cob": cob_total,
             "cob_points": points["cob"],
-            "cob_later": (cob_total / cob_cp.unit_amount * cob_cp.later_points_per_unit
-                          if cob_cp and cob_cp.later_points_per_unit else ZERO),
+            "sip_later": _sum(later["sip"]),
+            "cob_later": _sum(later["cob"]),
             "accounts": _upto(mine("accounts"), camp.end_date),
             "accounts_month": _in_month(mine("accounts"), month),
             "forts": [_fort(t, mine(t.metric), today) for t in forts],
             "mine": [],
         }
+        row["campaign_total"] = row["points_total"] + _sum(row["later"])
         if sip_cp:
             prog = campaign_svc._slab_progress(sip_cp, sip_total)
             nxt = next((s for s in prog["slabs"] if s["from"] == prog["next_threshold"]), None)
@@ -237,15 +255,35 @@ def board(camp, today):
             })
         standings.append(row)
 
+    # When the later parts are paid: one figure per due month, per person.
+    parts = later_parts(camp, lines.values())
+    due, due_products = defaultdict(lambda: ZERO), defaultdict(set)
+    for p in parts:
+        m = p["due"].replace(day=1)
+        due[(p["sale"].employee_id, m)] += p["points"]
+        due_products[m].add(p["product"])
+    due_months = [{"month": m, "products": ", ".join(sorted(due_products[m]))} for m in sorted(due_products)]
+    for r in standings:
+        r["due"] = [{**d, "points": due[(r["employee"].pk, d["month"])]} for d in due_months]
+
+    team_points = [_sum(r["points"][i]["total"] for r in standings) for i in range(len(SALES_METRICS))]
+    team_later = [_sum(r["later"][i] for r in standings) for i in range(len(horizons))]
     return {
+        "later_horizons": horizons, "due_months": due_months,
+        "team": {"points": team_points, "now": _sum(r["points_total"] for r in standings),
+                 "later": team_later, "total": _sum(team_points)},
         "campaign": camp, "cards": cards, "standings": standings, "month": month,
         "days_left": max((camp.end_date - today).days, 0), "participants": n_people,
-        "pending_accounts": pending, "later": later_parts(camp, lines.values()),
+        "pending_accounts": pending, "later": parts,
         "leaders": {k: max(standings, key=lambda r: r[k], default=None)
-                    for k in ("points_total", "sip", "cob", "accounts")},
+                    for k in ("campaign_total", "sip", "cob", "accounts")},
         "points_total": sum((r["points_total"] for r in standings), ZERO),
         "point_labels": [POINT_LABELS[m] for m in SALES_METRICS],
     }
+
+
+def _sum(values):
+    return sum((v for v in values if v is not None), ZERO)
 
 
 def _regular_standing(rules, lines, month):
@@ -302,18 +340,26 @@ def _slab_of(metric, emp_id, lines, standing, total):
 
 
 def later_parts(camp, lines):
-    """Every approved sale with a part still to fall due (JFM COB: 0.18% a year
-    after the transfer), soonest first. Listed for whoever pays it — the
-    system credits nothing here."""
+    """Every approved sale with a part still to fall due (JFM: half of SIP after
+    6 months, COB's 0.18% after 12), soonest first. Listed for whoever pays it —
+    the system credits nothing here.
+
+    Each sale's part is what it added to the person's total, in date order, so
+    the list always adds up to the later column: a sale that reaches a new slab
+    carries the step-up on everything before it, as its points do."""
     out = []
     for cp in lines:
-        if not (cp.later_points_per_unit and cp.later_months and cp.unit_amount):
+        if not _has_later(cp):
             continue
+        running = defaultdict(lambda: ZERO)
         for s in (Sale.objects.filter(cp.sales_q(), status=Sale.STATUS_APPROVED,
                                       date__range=[camp.start_date, camp.end_date])
-                  .select_related("employee__user", "client")):
+                  .select_related("employee__user", "client").order_by("date", "id")):
+            before = running[s.employee_id]
+            running[s.employee_id] = before + s.amount
             out.append({"sale": s, "product": cp.product_ref.name,
-                        "points": (s.amount / cp.unit_amount * cp.later_points_per_unit).quantize(Decimal("0.01")),
+                        "points": (campaign_svc.later_value(cp, before + s.amount)
+                                   - campaign_svc.later_value(cp, before)).quantize(Decimal("0.01")),
                         "due": _add_months(s.date, cp.later_months)})
     return sorted(out, key=lambda r: (r["due"], r["sale"].pk))
 

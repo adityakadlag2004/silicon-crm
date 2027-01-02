@@ -36,7 +36,7 @@
     {% if manage %}<a href="{% url 'clients:campaign_preview' camp.id %}" class="ki-btn ki-btn-secondary ki-btn-sm"><i class="bi bi-sliders"></i> Setup &amp; preview</a>{% endif %}
   </div>
   <div class="cb-leaders mt-3">
-    {% with l=b.leaders.points_total %}{% if l and l.points_total %}<div><span class="k">Points leader</span> 🚩 {{ l.employee }} · {{ l.points_total|inr }} pts</div>{% endif %}{% endwith %}
+    {% with l=b.leaders.campaign_total %}{% if l and l.campaign_total %}<div><span class="k">Points leader</span> 🚩 {{ l.employee }} · {{ l.campaign_total|inr }} pts</div>{% endif %}{% endwith %}
     {% with l=b.leaders.sip %}{% if l and l.sip %}<div><span class="k">SIP leader</span> 🚩 {{ l.employee }} · ₹{{ l.sip|inr }}</div>{% endif %}{% endwith %}
     {% with l=b.leaders.cob %}{% if l and l.cob %}<div><span class="k">COB leader</span> 🚩 {{ l.employee }} · ₹{{ l.cob|inr }}</div>{% endif %}{% endwith %}
     {% with l=b.leaders.accounts %}{% if l and l.accounts %}<div><span class="k">New accounts leader</span> 🚩 {{ l.employee }} · {{ l.accounts|floatformat:0 }}</div>{% endif %}{% endwith %}
@@ -51,30 +51,40 @@
 
 {% if tab == "points" %}
 <p class="text-muted" style="font-size:.85rem;">
-  Everything earned on sales dated in the campaign. SIP and COB at the campaign's rates; Health and Life
-  keep their regular incentive, unchanged, and show the points those sales carry. Under each figure is the
-  slab reached on that product: SIP's campaign rank, Health's band this month, Life's April–March rung.
+  The campaign's points by product, then the same points split by when they are paid. Ranked on the
+  campaign total. SIP and COB are at the campaign's rates; Health and Life keep their regular incentive, paid on issuance.
 </p>
 <div class="ki-table-scroll">
   <table class="ki-table">
-    <thead><tr><th>#</th><th>Employee</th>{% for l in b.point_labels %}<th class="text-end">{{ l }}</th>{% endfor %}<th class="text-end">Total points</th></tr></thead>
+    <thead><tr><th>#</th><th>Employee</th>{% for l in b.point_labels %}<th class="text-end">{{ l }}</th>{% endfor %}<th class="text-end">Campaign total</th><th class="text-end">Paid now</th>{% for h in b.later_horizons %}<th class="text-end">After {{ h }} months</th>{% endfor %}</tr></thead>
     <tbody>
     {% for r in b.standings %}
       <tr>
         <td>{{ forloop.counter }}</td>
         <td><strong>{{ r.employee }}</strong></td>
-        {% for p in r.points %}<td class="text-end">{{ p.value|inr }}{% include "campaigns/_slab.html" with s=p.slab %}</td>{% endfor %}
-        <td class="text-end"><strong>{{ r.points_total|inr }}</strong></td>
+        {% for p in r.points %}<td class="text-end">{{ p.total|inr }}{% include "campaigns/_slab.html" with s=p.slab %}</td>{% endfor %}
+        <td class="text-end"><strong>{{ r.campaign_total|inr }}</strong></td>
+        <td class="text-end cb-now"><strong>{{ r.points_total|inr }}</strong></td>
+        {% for v in r.later %}<td class="text-end cb-later">{{ v|inr }}</td>{% endfor %}
       </tr>
     {% endfor %}
     </tbody>
+    <tfoot>
+      <tr class="cb-team">
+        <td></td><td>Team</td>
+        {% for v in b.team.points %}<td class="text-end">{{ v|inr }}</td>{% endfor %}
+        <td class="text-end">{{ b.team.total|inr }}</td>
+        <td class="text-end cb-now">{{ b.team.now|inr }}</td>
+        {% for v in b.team.later %}<td class="text-end cb-later">{{ v|inr }}</td>{% endfor %}
+      </tr>
+    </tfoot>
   </table>
 </div>
 
 {% elif tab == "sip" %}
 <div class="ki-table-scroll">
   <table class="ki-table">
-    <thead><tr><th>#</th><th>Employee</th><th class="text-end">SIP total</th><th>Rank</th><th>Next rank</th><th class="text-end">Points</th><th>Forts (SIP)</th></tr></thead>
+    <thead><tr><th>#</th><th>Employee</th><th class="text-end">SIP total</th><th>Rank</th><th>Next rank</th><th class="text-end">Paid now</th><th class="text-end">Paid later</th><th>Forts (SIP)</th></tr></thead>
     <tbody>
     {% for r in b.standings %}
       <tr>
@@ -84,6 +94,7 @@
         <td>{{ r.rank|default:"—" }}</td>
         <td>{% if r.next_rank %}₹{{ r.to_next|inr }} → {{ r.next_rank }}{% else %}Top rank{% endif %}</td>
         <td class="text-end"><strong>{{ r.sip_points|inr }}</strong></td>
+        <td class="text-end">{{ r.sip_later|inr }}</td>
         <td>{% for f in r.forts %}{% if f.metric == "sip" %}{% include "campaigns/_fort.html" %}{% endif %}{% endfor %}</td>
       </tr>
     {% endfor %}
@@ -94,7 +105,7 @@
 {% elif tab == "cob" %}
 <div class="ki-table-scroll">
   <table class="ki-table">
-    <thead><tr><th>#</th><th>Employee</th><th class="text-end">COB total</th><th class="text-end">Points now</th><th class="text-end">Due after 12 months</th></tr></thead>
+    <thead><tr><th>#</th><th>Employee</th><th class="text-end">COB total</th><th class="text-end">Paid now</th><th class="text-end">Paid later</th></tr></thead>
     <tbody>
     {% for r in b.standings %}
       <tr>
@@ -108,17 +119,29 @@
     </tbody>
   </table>
 </div>
-<h3 class="cs-h"><i class="bi bi-hourglass-split me-1"></i> Part 2 still to fall due</h3>
-<p class="text-muted" style="font-size:.85rem;">Listed, not paid by the system: on the due date, pay it on the assets still with us.</p>
+
+{% elif tab == "later" %}
+<h3 class="cs-h"><i class="bi bi-hourglass-split me-1"></i> Points still to fall due</h3>
+<p class="text-muted" style="font-size:.85rem;">When each person's later points are to be paid. Listed here, not credited by the system.</p>
 {% if b.later %}
+<div class="ki-table-scroll mb-3">
+  <table class="ki-table">
+    <thead><tr><th>Employee</th>{% for d in b.due_months %}<th class="text-end">{{ d.month|date:"M Y" }}<div class="text-muted" style="font-size:.72rem;font-weight:500;">{{ d.products }}</div></th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for r in b.standings %}<tr><td><strong>{{ r.employee }}</strong></td>{% for d in r.due %}<td class="text-end">{{ d.points|inr }}</td>{% endfor %}</tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+<h3 class="cs-h">Sale by sale</h3>
 <div class="ki-table-scroll">
   <table class="ki-table">
-    <thead><tr><th>Due</th><th>Employee</th><th>Client</th><th>Booked</th><th class="text-end">Amount</th><th class="text-end">Part 2 points</th></tr></thead>
+    <thead><tr><th>Due</th><th>Employee</th><th>Product</th><th>Client</th><th>Booked</th><th class="text-end">Amount</th><th class="text-end">Points due</th></tr></thead>
     <tbody>
     {% for l in b.later %}
       <tr>
-        <td><strong>{{ l.due|date:"M Y" }}</strong></td>
+        <td><strong>{{ l.due|date:"d M Y" }}</strong></td>
         <td>{{ l.sale.employee }}</td>
+        <td>{{ l.product }}</td>
         <td>{{ l.sale.client.name }}</td>
         <td>{{ l.sale.date|date:"d M Y" }}</td>
         <td class="text-end">₹{{ l.sale.amount|inr }}</td>
@@ -164,6 +187,9 @@
 {% endif %}
 
 <style>
+.ki-table td.cb-now, .ki-table td.cb-now strong { color:#15803D; }
+.ki-table td.cb-later { color:#B45309; }
+.cb-team td { font-weight:800; border-top:2px solid var(--ki-card-border); }
 .cb-leaders { display:flex; flex-wrap:wrap; gap:.5rem 1.6rem; font-weight:700; }
 .cb-leaders .k { display:block; font-size:.72rem; font-weight:600; color:var(--ki-text-secondary); text-transform:uppercase; letter-spacing:.02em; }
 .cs-h { font-size:.95rem; font-weight:700; color:var(--ki-dark); margin:1.2rem 0 .4rem; }

@@ -75,7 +75,8 @@ class JfmTests(TestCase):
                                   ("600000", "42000", "जुमलेदार"), ("800000", "60000", "सुभेदार"),
                                   ("1000000", "80000", "सरनोबत")):
             with self.subTest(total=total):
-                self.assertEqual(svc.campaign_value(self.sip_line, Decimal(total)), Decimal(pays))
+                now, later = (f(self.sip_line, Decimal(total)) for f in (svc.campaign_value, svc.later_value))
+                self.assertEqual((now + later, now), (Decimal(pays), Decimal(pays) / 2))  # half now, no extra
                 self.assertIn(rank, svc.rank_of(self.sip_line, Decimal(total)))
 
     # ── Draft ──────────────────────────────────────────────────────────────
@@ -109,10 +110,10 @@ class JfmTests(TestCase):
         self.assertEqual(r.status_code, 200)
         html = r.content.decode()
         self.assertIn("DRAFT – NOT LIVE", html)
-        self.assertIn("60,000 pts", html)                    # ₹8,00,000 SIP
+        self.assertIn("30,000 pts", html)                    # ₹8,00,000 SIP, the half paid now
         self.assertIn("1,440 pts", html)                     # ₹16,00,000 COB, Part 1
         row = r.context["rows"][0]
-        self.assertEqual((row["now"], row["from_start"]), (Decimal("250") + Decimal("4000"), Decimal("15000") + Decimal("1440")))
+        self.assertEqual((row["now"], row["from_start"]), (Decimal("250") + Decimal("4000"), Decimal("7500") + Decimal("1440")))
         for s in sales:
             fresh = Sale.objects.get(pk=s.pk)
             self.assertEqual((fresh.points, fresh.campaign_id), (s.points, None))
@@ -131,7 +132,7 @@ class JfmTests(TestCase):
         self.assertTrue(self.camp.is_active)
         sip = Sale.objects.filter(product_ref=self.sip, status=Sale.STATUS_APPROVED)
         self.assertEqual(set(sip.values_list("campaign_id", flat=True)), {self.camp.id})
-        self.assertEqual(self._points(product_ref=self.sip, status=Sale.STATUS_APPROVED), Decimal("42000"))  # ₹6L at 7%
+        self.assertEqual(self._points(product_ref=self.sip, status=Sale.STATUS_APPROVED), Decimal("21000"))  # half of ₹6L at 7%
         self.assertEqual(Sale.objects.get(pk=cob.pk).points, Decimal("1440"))
         # The earlier sale keeps exactly what it carried; the newest takes the difference.
         self.assertEqual(Sale.objects.get(pk=jan.pk).points, jan.points)
@@ -144,9 +145,24 @@ class JfmTests(TestCase):
         jan = self._sale(self.sip, "250000", JAN)
         feb = self._sale(self.sip, "350000", FEB)
         mar = self._sale(self.sip, "400000", MAR)
-        self.assertEqual((jan.points, feb.points, mar.points), (Decimal("15000"), Decimal("27000"), Decimal("38000")))
-        for upto, earned in ((JAN, "15000"), (FEB, "42000"), (MAR, "80000")):
+        self.assertEqual((jan.points, feb.points, mar.points), (Decimal("7500"), Decimal("13500"), Decimal("19000")))
+        for upto, earned in ((JAN, "7500"), (FEB, "21000"), (MAR, "40000")):
             self.assertEqual(self._points(employee=self.rep, date__lte=upto), Decimal(earned))
+
+    def test_changing_the_split_live_reprices_what_is_booked(self):
+        self._switch_on()
+        for on in (JAN, FEB):
+            self._sale(self.sip, "100000", on)
+        self.assertEqual(self._points(), Decimal("6000"))    # half of ₹2L at 6%
+        url = reverse("clients:update_campaign_product", args=[self.sip_line.pk])
+        self.client.force_login(self.admin.user)
+        for pct, left in (("", "12000"), ("50", "6000")):
+            r = self.client.post(url, '{"later_percent": "%s", "later_months": "6", "confirm_live": true}' % pct,
+                                 content_type="application/json")
+            self.assertEqual(r.status_code, 200, r.content)
+            self.assertEqual(self._points(), Decimal(left))
+        r = self.client.post(url, '{"later_percent": "100", "confirm_live": true}', content_type="application/json")
+        self.assertEqual(r.status_code, 400)
 
     def test_cob_part_1(self):
         self._switch_on()
@@ -163,7 +179,7 @@ class JfmTests(TestCase):
         with _today(date(2027, 1, 20)):
             self.client.force_login(self.admin.user)
             preview = self.client.get(reverse("clients:campaign_preview", args=[self.camp.id]))
-            self.assertEqual(preview.context["totals"]["from_start"], Decimal("15000"))
+            self.assertEqual(preview.context["totals"]["from_start"], Decimal("7500"))
             self.assertEqual(preview.context["totals"]["from_today"], Decimal("250"))
             self._switch_on(count_from="today")
         self.camp.refresh_from_db()

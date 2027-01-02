@@ -821,7 +821,7 @@ def _campaign_line(rule, ch, extra):
         "period_label": f"{ch['campaign']} — the whole campaign",
         "volume": banked, "booked": ch["earned_points"], "assumed": assumed, "port_assumed": Decimal("0"),
         "added": campaign_svc.campaign_value(cp, final) - campaign_svc.campaign_value(cp, banked),
-        "final_volume": final, "bonus": Decimal("0"), "next": nxt, "top": top,
+        "final_volume": final, "bonus": Decimal("0"), "next": nxt, "top": top, "split": cp.split_note,
     }
 
 
@@ -996,8 +996,9 @@ def incentive_structure(request):
             rank = campaign_svc.rank_of(cp, prior + credit)
             basis = (f"{camp.name}{'' if camp.is_active else ' (draft — not live)'}: ₹{inr(prior + credit)} "
                      f"in the campaign{' → ' + rank if rank else ''}.")
-            if cp.later_points_per_unit and cp.unit_amount:
-                basis += (f" A further {inr(credit / cp.unit_amount * cp.later_points_per_unit)} pts falls due "
+            later = campaign_svc.later_value(cp, prior + credit) - campaign_svc.later_value(cp, prior)
+            if later:
+                basis += (f" A further {inr(later)} pts falls due "
                           f"{cp.later_months} months after the sale (listed, paid by hand).")
             result = {"base": pays, "bonus": Decimal("0"), "total": pays, "basis": basis}
         elif camp:

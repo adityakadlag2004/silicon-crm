@@ -1663,7 +1663,9 @@ products (CampaignProduct.product_ref; a main product covers its sub-products) d
 campaign instead of the regular incentive. CampaignProduct.benefit_type: unit = points_per_unit for every \
 unit_amount sold; target = CampaignSlab.payout points once the employee's approved total in the window reaches \
 threshold (₹); rate = the employee's approved total in the window picks the slab (threshold ₹) and its payout is \
-points per unit_amount, paid on the WHOLE total; regular = the product is shown in the campaign but its \
+points per unit_amount, paid on the WHOLE total (later_percent of those points, if set, is paid later_months \
+after the sale instead of now; a unit line's later_points_per_unit likewise — Sale.points is the part paid now); \
+regular = the product is shown in the campaign but its \
 regular incentive pays it exactly as before (no campaign rate). To explain one, query CampaignSlab filtered on \
 campaign_product__campaign__id and give each slab's label, ₹ range and payout.
 - Drive: give client.drive_folder_url when set; otherwise give drive_link (it creates the folder on first click).

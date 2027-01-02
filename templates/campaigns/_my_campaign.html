@@ -1,8 +1,8 @@
 {% load custom_filters %}
 {% comment %}
   The employee dashboard's row of the running campaign's board
-  (services/campaign_board.board): their points and the slab reached on each
-  product, their own targets this month and for the whole campaign, the team
+  (services/campaign_board.board): their points per product — now, later and in
+  total — with the slab reached on each, their own targets this month and for the whole campaign, the team
   targets they feed, and their forts.
 {% endcomment %}
 <div class="ki-card mb-3 mc-card">
@@ -16,17 +16,32 @@
 
   {% if me %}
   <div class="mc-points mt-2">
-    <span class="mc-points-num">{{ me.points_total|inr }}</span> <span class="mc-points-lbl">points in the campaign</span>
+    <div><span class="mc-points-num mc-all">{{ me.campaign_total|inr }}</span><span class="mc-points-lbl">points in the campaign</span></div>
+    <div><span class="mc-points-num">{{ me.points_total|inr }}</span><span class="mc-points-lbl">paid now</span></div>
+    {% for v in me.later %}<div><span class="mc-points-num mc-later">{{ v|inr }}</span><span class="mc-points-lbl">after {% for h in b.later_horizons %}{% if forloop.counter == forloop.parentloop.counter %}{{ h }}{% endif %}{% endfor %} months</span></div>{% endfor %}
   </div>
-  <div class="mc-grid mt-2">
-    {% for p in me.points %}
-    <div class="mc-item">
-      <div class="mc-label">{{ p.label }}</div>
-      <div class="mc-num">{{ p.value|inr }} <span>pts</span></div>
-      {% include "campaigns/_slab.html" with s=p.slab %}
-    </div>
-    {% endfor %}
+  <div class="ki-table-scroll mt-2">
+    <table class="ki-table">
+      <thead><tr><th>Product</th><th class="text-end">Paid now</th>{% for h in b.later_horizons %}<th class="text-end">After {{ h }} months</th>{% endfor %}<th class="text-end">Total</th></tr></thead>
+      <tbody>
+      {% for p in me.points %}
+        <tr>
+          <td><strong>{{ p.label }}</strong>{% include "campaigns/_slab.html" with s=p.slab %}</td>
+          <td class="text-end">{{ p.value|inr }}</td>
+          {% for v in p.later %}<td class="text-end">{% if v is None %}—{% else %}{{ v|inr }}{% endif %}</td>{% endfor %}
+          <td class="text-end"><strong>{{ p.total|inr }}</strong></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
   </div>
+  {% if me.campaign_total != me.points_total %}
+  <div class="mc-label mt-2">When the later points are paid</div>
+  <div class="mc-due">
+    {% for d in me.due %}{% if d.points %}<span><b>{{ d.month|date:"M Y" }}</b> · {{ d.points|inr }} pts <small class="text-muted">{{ d.products }}</small></span>{% endif %}{% endfor %}
+    <a href="{% url 'clients:campaign_board' %}?tab=later">Sale by sale</a>
+  </div>
+  {% endif %}
 
   <div class="mc-grid mt-2">
     {% for m in me.mine %}
@@ -55,9 +70,12 @@
 </div>
 <style>
 .mc-title { font-size:1.08rem; font-weight:800; color:var(--ki-dark); }
-.mc-points { display:flex; flex-wrap:wrap; gap:.2rem .6rem; align-items:baseline; }
-.mc-points-num { font-size:1.5rem; font-weight:800; color:#15803D; }
+.mc-points { display:flex; flex-wrap:wrap; gap:.5rem 1.8rem; }
+.mc-points-num { display:block; font-size:1.5rem; line-height:1.2; font-weight:800; color:#15803D; }
+.mc-points-num.mc-later { color:#B45309; }
+.mc-points-num.mc-all { color:var(--ki-dark); }
 .mc-points-lbl { font-size:.85rem; font-weight:600; }
+.mc-due { display:flex; flex-wrap:wrap; gap:.3rem 1.2rem; font-size:.86rem; }
 .mc-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:.6rem; }
 .mc-item { background:var(--ki-body); border-radius:10px; padding:.55rem .7rem; }
 .mc-label { font-size:.74rem; font-weight:700; text-transform:uppercase; letter-spacing:.02em; color:var(--ki-text-secondary); }
